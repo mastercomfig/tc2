@@ -433,6 +433,8 @@ public:
 
 	bool IsGameOver( void ){ return ( CheckTimeLimit( false ) || CheckWinLimit( false ) || CheckMaxRounds( false ) || CheckNextLevelCvar( false ) ); }
 
+	int GetTimeLeft( void );
+
 protected:
 	virtual void Think( void );
 
@@ -446,7 +448,6 @@ protected:
 	virtual bool AllowWaitingForPlayers( void ) { return true; }
 	void		 CheckRestartRound( void );
 	bool		 CheckTimeLimit( bool bAllowEnd = true );
-	int			 GetTimeLeft( void );
 	virtual	bool CheckWinLimit( bool bAllowEnd = true, int nAddValueWhenChecking = 0 );
 	bool		 CheckMaxRounds( bool bAllowEnd = true, int nAddValueWhenChecking = 0 );
 
@@ -454,6 +455,8 @@ protected:
 
 	virtual bool CanChangelevelBecauseOfTimeLimit( void ) { return true; }
 	virtual bool CanGoToStalemate( void ) { return true; }
+
+	virtual bool HandleStalemateConditions( void ) { return false; }
 
 	// State machine handling
 	void State_Enter( gamerules_roundstate_t newState );	// Initialize the new state.
@@ -567,6 +570,7 @@ protected:
 
 	bool						m_bAllowStalemateAtTimelimit;
 	bool						m_bChangelevelAfterStalemate;
+	bool                        m_bCanHandleStalemate;
 
 	float						m_flRoundStartTime;		// time the current round started
 	float						m_flNewThrottledAlertTime;		// time that we can play another throttled alert
@@ -609,6 +613,8 @@ public:
 	float GetPreroundCountdownTime( void ){ return m_flCountdownTime; }
 
 	float GetGameUnpauseTime( void ) { return m_flUnpauseCurTime; }
+
+	float GetMapResetTime( void ) { return m_flMapResetTime; }
 
 protected:
 	CNetworkVar( gamerules_roundstate_t, m_iRoundState );

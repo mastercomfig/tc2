@@ -22,11 +22,7 @@ class VPlane;
 
 
 // near and far Z it uses to render the world.
-#ifndef HL1_CLIENT_DLL
-#define VIEW_NEARZ	7
-#else
 #define VIEW_NEARZ	3
-#endif
 //#define VIEW_FARZ	28400
 
 
@@ -59,6 +55,8 @@ bool IsCurrentViewAccessAllowed();
 // (planes point inwards).
 bool R_CullSphere( const VPlane *pPlanes, int nPlanes, const Vector *pCenter, float radius );
 float ScaleFOVByWidthRatio( float fovDegrees, float ratio );
+float GetClientAspectRatio();
+float GetClientAspectRatioLimited();
 
 extern ConVar mat_wireframe;
 

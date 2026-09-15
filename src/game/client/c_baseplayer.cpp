@@ -2465,17 +2465,16 @@ const QAngle& C_BasePlayer::GetPunchAngle()
 
 const QAngle& C_BasePlayer::Weapon_PunchAngle()
 {
-	QAngle vecCurPunch = GetPunchAngle();
-
 	if ( !IsInPostThink() || m_flInterpolationTime >= 1.0f )
 	{
-		return vecCurPunch;
+		return GetPunchAngle();
 	}
 
 	static QAngle vecReturnPunch;
-	vecReturnPunch.x = m_Local.m_vecPreTickPunchAngle.x + AngleDiff( vecCurPunch.x, m_Local.m_vecPreTickPunchAngle.x ) * m_flInterpolationTime;
-	vecReturnPunch.y = m_Local.m_vecPreTickPunchAngle.y + AngleDiff( vecCurPunch.y, m_Local.m_vecPreTickPunchAngle.y ) * m_flInterpolationTime;
-	vecReturnPunch.z = m_Local.m_vecPreTickPunchAngle.z + AngleDiff( vecCurPunch.z, m_Local.m_vecPreTickPunchAngle.z ) * m_flInterpolationTime;
+	QAngle current = GetPunchAngle();
+	vecReturnPunch.x = m_Local.m_vecPreTickPunchAngle.x + AngleDiff( current.x, m_Local.m_vecPreTickPunchAngle.x ) * m_flInterpolationTime;
+	vecReturnPunch.y = m_Local.m_vecPreTickPunchAngle.y + AngleDiff( current.y, m_Local.m_vecPreTickPunchAngle.y ) * m_flInterpolationTime;
+	vecReturnPunch.z = m_Local.m_vecPreTickPunchAngle.z + AngleDiff( current.z, m_Local.m_vecPreTickPunchAngle.z ) * m_flInterpolationTime;
 	return vecReturnPunch;
 }
 
@@ -2598,7 +2597,14 @@ float C_BasePlayer::GetFOV( void )
 			}
 			else
 			{
-				fFOV = SimpleSplineRemapValClamped( deltaTime, 0.0f, 1.0f, (float) m_iFOVStart, fFOV );
+				// Lerp FOV in tangent space
+				float flStartFov = Max( 0.001f, (float)m_iFOVStart );
+				float flEndFov = Max( 0.001f, fFOV );
+				float flSplineFract = SimpleSplineRemapValClamped( deltaTime, 0.0f, 1.0f, 0.0f, 1.0f );
+				float flStartTan = tanf( DEG2RAD( flStartFov ) * 0.5f );
+				float flEndTan = tanf( DEG2RAD( flEndFov ) * 0.5f );
+				float flLerpedTan = flStartTan + flSplineFract * ( flEndTan - flStartTan );
+				fFOV = RAD2DEG( atanf( flLerpedTan ) ) * 2.0f;
 			}
 		}
 	}

@@ -429,6 +429,7 @@ public:
 
 	bool	CanStartPhase( void );
 
+	bool    CanPickupBuildings( void );
 	bool	CanPickupBuilding( CBaseObject *pPickupObject );
 	bool	TryToPickupBuilding( void );
 	void	StartBuildingObjectOfType( int iType, int iObjectMode=0 );
@@ -479,6 +480,8 @@ public:
 	virtual IRagdoll		*GetRepresentativeRagdoll() const;
 	EHANDLE	m_hRagdoll;
 	Vector m_vecRagdollVelocity;
+
+	CountdownTimer m_blinkTimer;
 
 	// Objects
 	int CanBuild( int iObjectType, int iObjectMode=0 );
@@ -951,7 +954,7 @@ public:
 	void SetSecondaryLastWeapon( CBaseCombatWeapon *pSecondaryLastWeapon ) { m_hSecondaryLastWeapon = pSecondaryLastWeapon; }
 	CBaseCombatWeapon* GetSecondaryLastWeapon() const { return m_hSecondaryLastWeapon; }
 
-	bool CanPickupDroppedWeapon( const C_TFDroppedWeapon *pWeapon );
+	bool CanPickupDroppedWeapon( const C_TFDroppedWeapon *pWeapon, bool bCheckCurrentState = true );
 	C_TFDroppedWeapon* GetDroppedWeaponInRange();
 
 	bool HasCampaignMedal( int iMedal );

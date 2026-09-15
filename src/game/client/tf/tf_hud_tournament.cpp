@@ -200,21 +200,11 @@ void CHudTournament::PlaySounds( int nTime )
 			{
 				int nMaxWaves = TFObjectiveResource()->GetMannVsMachineMaxWaveCount();
 				int nCurWave = TFObjectiveResource()->GetMannVsMachineWaveCount();
-				bool bHasTank = false;
-				for ( int i = 0; i < MVM_CLASS_TYPES_PER_WAVE_MAX_NEW; ++i )
-				{
-	// 				int nClassCount = TFObjectiveResource()->GetMannVsMachineWaveClassCount( i );
- 					const char *pchClassIconName = TFObjectiveResource()->GetMannVsMachineWaveClassName( i );
-					if( V_stristr( pchClassIconName, "tank" ))
-					{
-						bHasTank = true;
-					}
-				}
 				if( nCurWave == nMaxWaves )
 				{
 					pLocalPlayer->EmitSound( "music.mvm_start_last_wave" );	
 				}
-				else if( bHasTank )
+				else if( TFObjectiveResource()->GetMannVsMachineWaveHasTanks() )
 				{
 					pLocalPlayer->EmitSound( "music.mvm_start_tank_wave" );
 				}
@@ -1365,6 +1355,8 @@ void CHudTournamentSetup::ApplySchemeSettings( IScheme *pScheme )
 }
 
 
+ConVar cl_hud_casual_stopwatch_disable( "cl_hud_casual_stopwatch_disable", "0", FCVAR_ARCHIVE, "Disable displaying the stopwatch timer in Casual matchmaking." );
+
 DECLARE_HUDELEMENT( CHudStopWatch );
 
 //-----------------------------------------------------------------------------
@@ -1464,6 +1456,16 @@ void CHudStopWatch::OnTick( void )
 	bool bInFreezeCam = ( pPlayer && pPlayer->GetObserverMode() == OBS_MODE_FREEZECAM );
 
 	bool bProperMatch = TFGameRules()->IsInTournamentMode() || TFGameRules()->IsCompetitiveMode();
+	
+	ETFMatchGroup eMatchGroup = TFGameRules()->GetCurrentMatchGroupWithEmulation();
+	bool bIsCasual = GetMatchGroupDescription( eMatchGroup ) && GetMatchGroupDescription( eMatchGroup )->GetMatchType() == MATCH_TYPE_CASUAL;
+
+	if ( bIsCasual && cl_hud_casual_stopwatch_disable.GetBool() )
+	{
+		m_bShouldBeVisible = false;
+		return;
+	}
+
 	// TODO(mcoms): does hiding it suffice for stopwatch states STOPWATCH_DEFENDED and STOPWATCH_FULFILLED?
 	if ( !bProperMatch || TFGameRules()->IsInPreMatch() || !TFGameRules()->IsInStopWatch() || bInFreezeCam || TFGameRules()->State_Get() == GR_STATE_GAME_OVER || TFGameRules()->State_Get() == GR_STATE_BETWEEN_RNDS || TFGameRules()->GetStopWatchState() == STOPWATCH_DEFENDED || TFGameRules()->GetStopWatchState() == STOPWATCH_FULFILLED )
 	{
@@ -1475,8 +1477,7 @@ void CHudStopWatch::OnTick( void )
 		m_bShouldBeVisible = true;
 	}
 
-	// TODO(mcoms) if we are in win state, we shouldn't update? because gamerules could swap team scores during it
-	if ( m_pTimePanel && ObjectiveResource() && TFGameRules()->State_Get() != GR_STATE_TEAM_WIN )
+	if ( m_pTimePanel && ObjectiveResource() )
 	{
 		bool bMultiSeries = false;
 		if ( TFGameRules() )
@@ -1510,6 +1511,10 @@ void CHudStopWatch::OnTick( void )
 		}
 
 		if ( !pAttacker || !pDefender )
+			return;
+
+		// Guard against transient invalid states during team switches
+		if ( TFGameRules()->State_Get() != GR_STATE_RND_RUNNING && pDefender->Get_Score() < pAttacker->Get_Score() )
 			return;
 
 		if ( TFGameRules()->GetStopWatchState() == STOPWATCH_CAPTURE_TIME_NOT_SET )

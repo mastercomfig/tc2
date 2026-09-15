@@ -491,7 +491,8 @@ public:
 	bool DoClassSpecialSkill( void );
 	bool EndClassSpecialSkill( void );
 
-	bool	CanPickupBuilding( CBaseObject *pPickupObject );
+	bool CanPickupBuildings( void );
+	bool CanPickupBuilding( CBaseObject *pPickupObject );
 	bool TryToPickupBuilding( void );
 
 	float GetLastDamageReceivedTime( void ) { return m_flLastDamageTime; }
@@ -514,6 +515,9 @@ public:
 
 	bool GetMedigunAutoHeal( void ) { return m_bMedigunAutoHeal; }
 	void SetMedigunAutoHeal( bool bMedigunAutoHeal ) { m_bMedigunAutoHeal = bMedigunAutoHeal; }
+	
+	bool GetLegacyChargeSteering( void ) { return m_bLegacyChargeSteering; }
+	void SetLegacyChargeSteering( bool bLegacyChargeSteering ) { m_bLegacyChargeSteering = bLegacyChargeSteering; }
 	CBaseEntity		*MedicGetHealTarget( void );
 	HSCRIPT ScriptGetHealTarget() { return ToHScript( MedicGetHealTarget() ); }
 	float			MedicGetChargeLevel( CTFWeaponBase **pRetMedigun = NULL );
@@ -1160,6 +1164,7 @@ protected:
 	void				TFPlayerThink();
 	void				UpdateTimers( void );
 	void				PostSpawnThink( void );
+	void				PostInventoryApplicationThink( void );
 	void				StrandedSpawnThink( void );
 	int					CheckStrandedSpawn(void);
 
@@ -1326,6 +1331,7 @@ private:
 	bool				m_bSpeakingConceptAsDisguisedSpy;
 
 	bool 				m_bMedigunAutoHeal;
+	bool				m_bLegacyChargeSteering;
 	int					m_iAutoCallThreshold;
 	int					m_iZoomMode;	// 0) toggle zoom 1) does the player want to re-zoom after each shot for sniper rifles 2) hold zoom
 	bool				m_bAutoReload;
@@ -1558,7 +1564,7 @@ public:
 	void CreateDisguiseWeaponList( CTFPlayer *pDisguiseTarget );
 	void ClearDisguiseWeaponList();
 
-	bool CanPickupDroppedWeapon( const CTFDroppedWeapon *pWeapon );
+	bool CanPickupDroppedWeapon( const CTFDroppedWeapon *pWeapon, bool bCheckCurrentState = true );
 	CTFDroppedWeapon* GetDroppedWeaponInRange();
 
 	bool HasCampaignMedal( int iMedal );

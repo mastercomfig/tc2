@@ -85,6 +85,7 @@ CTFWeaponBaseGrenadeProj::CTFWeaponBaseGrenadeProj()
 	m_flDestroyableTime = 0.0f;
 	m_bIsMerasmusGrenade = false;
 	m_iDestroyableHitCount = 0;
+	m_bMiniCrit = false;
 #endif
 }
 
@@ -401,6 +402,11 @@ void CTFWeaponBaseGrenadeProj::Explode( trace_t *pTrace, int bitsDamageType )
 	int nCustomDamage = GetDamageCustom();
 	CTakeDamageInfo info( this, GetThrower(), GetOriginalLauncher(), GetBlastForce(), GetAbsOrigin(), m_flDamage, bitsDamageType, nCustomDamage, &vecReported );
 
+	if ( m_bMiniCrit )
+	{
+		info.SetCritType( CTakeDamageInfo::CRIT_MINI );
+	}
+
 	float flRadius = GetDamageRadius();
 
 	CTFRadiusDamageInfo radiusinfo( &info, vecOrigin, flRadius, NULL, TF_GRENADE_JUMP_RADIUS );
@@ -494,10 +500,10 @@ void CTFWeaponBaseGrenadeProj::Detonate( void )
 //-----------------------------------------------------------------------------
 // Purpose: Sets the time at which the grenade will explode.
 //-----------------------------------------------------------------------------
-void CTFWeaponBaseGrenadeProj::SetDetonateTimerLength( float timer )
+void CTFWeaponBaseGrenadeProj::SetDetonateTimerLength( float timer, bool bForce )
 {
 	float fFuseMult = 1.0f;
-	if ( GetOwnerEntity() )
+	if ( !bForce && GetOwnerEntity() )
 	{
 		CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( GetOwnerEntity(), fFuseMult, fuse_mult );
 	}
@@ -756,9 +762,9 @@ void CTFWeaponBaseGrenadeProj::VPhysicsUpdate( IPhysicsObject *pPhysics )
 	bool bHitEnemy = tr.m_pEnt && tr.m_pEnt->GetTeamNumber() == GetEnemyTeam( GetTeamNumber() );
 	bool bHitFriendly = tr.m_pEnt && tr.m_pEnt->GetTeamNumber() == GetTeamNumber() && CanCollideWithTeammates();
 
-#if defined(MCOMS_BALANCE_PACK_CYLINDERS)
+#if 0
 	// radius bbox filter
-	if ( tr.m_pEnt && tr.m_pEnt->IsPlayer() )
+	if ( TFGameRules()->IsBetaActive() && tr.m_pEnt && tr.m_pEnt->IsPlayer() )
 	{
 		const float flDistSq = ( tr.m_pEnt->WorldSpaceCenter() - tr.endpos ).Length2DSqr();
 		const float flRadius = tr.m_pEnt->WorldAlignSize().x * 0.5f * 1.2f; // not the full box radius

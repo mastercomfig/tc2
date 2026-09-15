@@ -83,7 +83,8 @@ extern bool g_bRenderingScreenshot;
 extern ConVar sensitivity;
 #endif
 
-ConVar zoom_sensitivity_ratio( "zoom_sensitivity_ratio", "1.0", FCVAR_ARCHIVE, "Additional mouse sensitivity scale factor applied when FOV is zoomed in." );
+ConVar zoom_sensitivity_ratio( "zoom_sensitivity_ratio", "1.0", FCVAR_ARCHIVE, "Additional mouse sensitivity scale factor applied when FOV is zoomed in.", true, 0.01f, true, 3.0f );
+ConVar zoom_sensitivity_scaling( "zoom_sensitivity_scaling", "1", FCVAR_ARCHIVE, "FOV zoom scaling algorithm to use: 1 - accurate scaling 0 - legacy scaling" );
 
 CViewRender g_DefaultViewRender;
 IViewRender *view = NULL;	// set in cldll_client_init.cpp if no mod creates their own
@@ -105,9 +106,9 @@ extern ConVar cl_forwardspeed;
 static ConVar v_centermove( "v_centermove", "0.15");
 static ConVar v_centerspeed( "v_centerspeed","500" );
 
-#ifdef TF_CLIENT_DLL
 // 54 degrees approximates a 35mm camera - we determined that this makes the viewmodels
 // and motions look the most natural.
+#ifdef TF_CLIENT_DLL
 // unfortunately, players aren't appreciating this, so we enabled min viewmodels and
 // raised the FOV up from 54 to 61, to better frame and position the weapons
 ConVar v_viewmodel_fov( "viewmodel_fov", "61", FCVAR_ARCHIVE, "Sets the field-of-view for the viewmodel.", true, 0.1, true, 179.9, true, 54, true, 70, NULL );
@@ -541,12 +542,25 @@ void CViewRender::OnRenderStart()
 				//  by a separate compensating factor
 				if ( iDefaultFOV == 0 )
 				{
-					Assert(0); // would divide by zero, something is broken with iDefatulFOV
+					Assert(0); // would divide by zero, something is broken with iDefaultFOV
 					iDefaultFOV = 1;
 				}
-				gHUD.m_flFOVSensitivityAdjust = 
-					((float)localFOV / (float)iDefaultFOV) * // linear fov downscale
-					zoom_sensitivity_ratio.GetFloat(); // sensitivity scale factor
+				
+				float flScale;
+				if ( zoom_sensitivity_scaling.GetBool() )
+				{
+					const float flHalfDefaultFOV = static_cast<float>( iDefaultFOV ) * 0.5f;
+					const float flHalfLocalFOV = static_cast<float>( localFOV ) * 0.5f;
+					const float flTanHalfDefaultFOV = tanf( DEG2RAD( flHalfDefaultFOV ) );
+					const float flTanHalfLocalFOV = tanf( DEG2RAD( flHalfLocalFOV ) );
+					flScale = flTanHalfLocalFOV / flTanHalfDefaultFOV; // actually correct scaling
+				}
+				else
+				{
+					flScale = static_cast<float>( localFOV ) / static_cast<float>( iDefaultFOV ); // "linear" scaling
+				}
+
+				gHUD.m_flFOVSensitivityAdjust = flScale * zoom_sensitivity_ratio.GetFloat(); // sensitivity scale factor
 #ifndef _XBOX
 				gHUD.m_flMouseSensitivity = gHUD.m_flFOVSensitivityAdjust * sensitivity.GetFloat(); // regular sensitivity
 #endif
@@ -728,7 +742,12 @@ void CViewRender::SetUpViews()
 	float flFOVOffset = fDefaultFov - viewEye.fov;
 
 	//Adjust the viewmodel's FOV to move with any FOV offsets on the viewer's end
-	viewEye.fovViewmodel = g_pClientMode->GetViewModelFOV() - flFOVOffset;
+	float flViewmodelFOVZoomFactor = 1.0f;
+	if ( flFOVOffset != 0.0f )
+	{
+		flViewmodelFOVZoomFactor = tanf( DEG2RAD( viewEye.fov * 0.5f ) ) / tanf( DEG2RAD( fDefaultFov * 0.5f ) );
+	}
+	viewEye.fovViewmodel = g_pClientMode->GetViewModelFOV() * flViewmodelFOVZoomFactor;
 
 	if ( UseVR() )
 	{
@@ -833,7 +852,7 @@ void CViewRender::WriteSaveGameScreenshotOfSize( const char *pFilename, int widt
 	viewSetup.y = 0;
 	viewSetup.width = width;
 	viewSetup.height = height;
-	viewSetup.fov = ScaleFOVByWidthRatio( viewSetup.fov, ( (float)width / (float)height ) / ( 4.0f / 3.0f ) );
+	viewSetup.fov = ScaleFOVByWidthRatio( viewSetup.fov, ( (float)width / (float)height ) * 0.75f );
 	viewSetup.m_bRenderToSubrectOfLargerScreen = true;
 
 	// draw out the scene
@@ -991,11 +1010,40 @@ void CViewRender::WriteSaveGameScreenshot( const char *pFilename )
 
 float ScaleFOVByWidthRatio( float fovDegrees, float ratio )
 {
-	float halfAngleRadians = fovDegrees * ( 0.5f * M_PI / 180.0f );
-	float t = tan( halfAngleRadians );
-	t *= ratio;
-	float retDegrees = ( 180.0f / M_PI ) * atan( t );
-	return retDegrees * 2.0f;
+	float halfAngleRadians;
+#if 1
+	const float halfXFov = DEG2RAD( Max( 0.001f, fovDegrees ) * 0.5f );
+	const float halfYFov = atanf( tanf( halfXFov ) * ratio );
+	halfAngleRadians = halfYFov;
+#else
+	halfAngleRadians = DEG2RAD( Max( 0.001f, fovDegrees ) * 0.5f );
+#endif
+	return RAD2DEG( halfAngleRadians ) * 2.0f;
+}
+
+float GetClientAspectRatio()
+{
+	float aspectRatio = engine->GetScreenAspectRatio() * 0.75f;
+	return Max( aspectRatio, 0.75f ); // Clamp to baseline 1:1 to prevent collapse in portrait viewports
+}
+
+float GetClientAspectRatioLimited()
+{
+	float aspectRatio = GetClientAspectRatio();
+	float limitedAspectRatio = aspectRatio;
+
+	static ConVarRef sv_restrict_aspect_ratio_fov( "sv_restrict_aspect_ratio_fov" );
+	if ( gpGlobals->maxClients > 1 && sv_restrict_aspect_ratio_fov.IsValid() )
+	{
+		int iRestrictMode = sv_restrict_aspect_ratio_fov.GetInt();
+		if ( iRestrictMode == 2 || ( iRestrictMode == 1 && engine->IsWindowedMode() ) )
+		{
+			static ConVarRef sv_restrict_aspect_ratio_fov_factor( "sv_restrict_aspect_ratio_fov_factor" );
+			float flRestrictFactor = sv_restrict_aspect_ratio_fov_factor.IsValid() ? sv_restrict_aspect_ratio_fov_factor.GetFloat() : 2.4f;
+			limitedAspectRatio = Min( aspectRatio, flRestrictFactor * 0.75f );
+		}
+	}
+	return Max( limitedAspectRatio, 0.75f ); // Clamp to baseline 1:1
 }
 
 //-----------------------------------------------------------------------------
@@ -1072,15 +1120,8 @@ void CViewRender::Render( vrect_t *rect )
 	{
 		CViewSetup &viewEye = GetView( eEye );
 
-
-	    static ConVarRef sv_restrict_aspect_ratio_fov( "sv_restrict_aspect_ratio_fov" );
-	    float aspectRatio = engine->GetScreenAspectRatio() * 0.75f;	 // / (4/3)
-	    float limitedAspectRatio = aspectRatio;
-	    if ( ( sv_restrict_aspect_ratio_fov.GetInt() > 0 && engine->IsWindowedMode() && gpGlobals->maxClients > 1 ) ||
-		    sv_restrict_aspect_ratio_fov.GetInt() == 2 )
-	    {
-		    limitedAspectRatio = MIN( aspectRatio, 1.85f * 0.75f ); // cap out the FOV advantage at a 1.85:1 ratio (about the widest any legit user should be)
-	    }
+		float aspectRatio = GetClientAspectRatio();
+		float limitedAspectRatio = GetClientAspectRatioLimited();
 
 		viewEye.fov = ScaleFOVByWidthRatio( viewEye.fov, limitedAspectRatio );
 		viewEye.fovViewmodel = ScaleFOVByWidthRatio( viewEye.fovViewmodel, aspectRatio );

@@ -177,6 +177,7 @@ CObjectSentrygun::CObjectSentrygun()
 	m_flNextAttack = -1.0f;
 	m_flSentryRange = SENTRY_MAX_RANGE;
 	m_nShieldLevel.Set( SHIELD_NONE );
+	m_bIsWranglered = false;
 
 	m_lastTeammateWrenchHit = NULL;
 	m_lastTeammateWrenchHitTimer.Invalidate();
@@ -298,26 +299,67 @@ void CObjectSentrygun::SentryThink( void )
 
 	switch( m_iState )
 	{
-	case SENTRY_STATE_INACTIVE:
-	case SENTRY_STATE_UPGRADING:		// Base class handles this
-		m_flNextAttack = gpGlobals->curtime - gpGlobals->interval_per_tick;
-		break;
+		case SENTRY_STATE_INACTIVE:
+		case SENTRY_STATE_UPGRADING: // Base class handles this
+		{
+			m_flNextAttack = gpGlobals->curtime - gpGlobals->interval_per_tick;
 
-	case SENTRY_STATE_SEARCHING:
-		m_flNextAttack = gpGlobals->curtime - gpGlobals->interval_per_tick;
-		SentryRotate();
-		break;
+			if ( !IsDisabled() && ( IsBuilding() || IsUpgrading() ) )
+			{
+				if ( m_bPlayerControlled )
+				{
+					m_flShieldFadeTime = gpGlobals->curtime + WRANGLER_DISABLE_TIME;
+				}
+				m_bPlayerControlled = false;
 
-	case SENTRY_STATE_ATTACKING:
-		Attack();
-		break;
+				CTFPlayer* pBuilder = GetBuilder();
+				if ( pBuilder )
+				{
+					CTFLaserPointer* pPointer = static_cast<CTFLaserPointer*>( pBuilder->Weapon_OwnsThisID( TF_WEAPON_LASER_POINTER ) );
+					if ( pPointer && pPointer->HasLaserDot() && !IsDisposableBuilding() )
+					{
+						m_bPlayerControlled = true;
+						if ( TFGameRules()->IsBetaActive() )
+						{
+							m_nShieldLevel.Set( SHIELD_NONE );
+						}
+						else
+						{
+							m_nShieldLevel.Set( SHIELD_NORMAL );
+						}
+						m_bIsWranglered = true;
+						m_flShieldFadeTime = gpGlobals->curtime + WRANGLER_DISABLE_TIME;
+					}
+				}
+			}
+			
+			break;
+		}
 
-	default:
-		Assert( 0 );
-		break;
+		case SENTRY_STATE_SEARCHING:
+		{
+			m_flNextAttack = gpGlobals->curtime - gpGlobals->interval_per_tick;
+			SentryRotate();
+			break;
+		}
+
+		case SENTRY_STATE_ATTACKING:
+		{
+			Attack();
+			break;
+		}
+
+		default:
+		{
+			Assert( 0 );
+			break;
+		}
 	}
 
 	SetContextThink( &CObjectSentrygun::SentryThink, gpGlobals->curtime + SENTRY_THINK_DELAY, SENTRYGUN_CONTEXT );
+
+	m_bFireNextFrame = false;
+	m_bFireRocketNextFrame = false;
 
 	if ( TFGameRules()->IsBetaActive() )
 	{
@@ -328,9 +370,11 @@ void CObjectSentrygun::SentryThink( void )
 			m_nShieldLevel.Set( SHIELD_NORMAL );
 		}
 	}
+
 	if ( m_nShieldLevel > 0 && (gpGlobals->curtime > m_flShieldFadeTime) )
 	{
 		m_nShieldLevel.Set( SHIELD_NONE );
+		m_bIsWranglered = false;
 		m_vecGoalAngles.x = 0;
 	}
 
@@ -412,6 +456,12 @@ void CObjectSentrygun::MakeMiniBuilding( CTFPlayer* pPlayer )
 }
 
 ConVar tf_obj_sentrygun_max_level("tf_obj_sentrygun_max_level", V_STRINGIFY(OBJ_MAX_UPGRADE_LEVEL), FCVAR_REPLICATED);
+
+void CObjectSentrygun::SetShieldLevel(int nLevel, float flDuration)
+{
+	m_nShieldLevel = nLevel;
+	m_flShieldFadeTime = gpGlobals->curtime + flDuration;
+}
 
 //-----------------------------------------------------------------------------
 int CObjectSentrygun::GetMaxUpgradeLevel() const
@@ -896,7 +946,7 @@ bool CObjectSentrygun::FindTarget()
 	CTFPlayer* pBuilder = GetBuilder();
 	if ( pBuilder )
 	{
-		// FIX ME:  Temp fix until we find out why the pointer thinks its deployed after spawn
+		// FIX ME: Temp fix until we find out why the pointer thinks its deployed after spawn
 		CTFLaserPointer* pPointer = static_cast<CTFLaserPointer*>( pBuilder->Weapon_OwnsThisID( TF_WEAPON_LASER_POINTER ) );
 		if ( pPointer && pPointer->HasLaserDot() && !IsDisposableBuilding() )
 		{
@@ -911,6 +961,7 @@ bool CObjectSentrygun::FindTarget()
 			{
 				m_nShieldLevel.Set( SHIELD_NORMAL );
 			}
+			m_bIsWranglered = true;
 			m_flShieldFadeTime = gpGlobals->curtime + WRANGLER_DISABLE_TIME;
 
 			// If not target dummy, use laserdot, otherwise targetdummy overrides
@@ -962,7 +1013,7 @@ bool CObjectSentrygun::FindTarget()
 
 	// Don't auto track to targets while under the effects of the player shield.
 	// The shield fades 3 seconds after we disengage from player control.
-	if ( m_nShieldLevel == SHIELD_NORMAL )
+	if ( m_bIsWranglered )
 		return false;
 
 	// is there an active truce?
@@ -1381,6 +1432,7 @@ bool CObjectSentrygun::FireRocket()
 			int iDamage = 100;
 			CALL_ATTRIB_HOOK_INT_ON_OTHER( GetOwner(), iDamage, mult_engy_sentry_damage );
 			pProjectile->SetDamage( iDamage );
+			pProjectile->SetPlayerControlled( m_bPlayerControlled );
 		}
 
 		float flRocketTime = 3;
@@ -1754,7 +1806,7 @@ void CObjectSentrygun::SentryRotate( void )
 	{
 		// Change direction
 
-		if ( IsDisabled() || m_nShieldLevel == SHIELD_NORMAL )
+		if ( IsDisabled() || m_bIsWranglered )
 		{
 			EmitSound( "Building_Sentrygun.Disabled" );
 			m_vecGoalAngles.x = 30;
@@ -2110,11 +2162,7 @@ int CObjectSentrygun::OnTakeDamage( const CTakeDamageInfo &info )
 	// UNDONE(mcoms): bringing sapper resistance back
 #if !defined(TF2_OG) || 1
 	// Check to see if we are being sapped.
-#if defined(MCOMS_BALANCE_PACK)
-	if ( !iAttackIgnoresResists && HasSapper() )
-#else
-	if ( HasSapper() )
-#endif
+	if ( ( TFGameRules()->IsBetaActive() ? !iAttackIgnoresResists : true ) && HasSapper() )
 	{
 		// Get the sapper owner.
 		CBaseObject *pSapper = GetObjectOfTypeOnMe( OBJ_ATTACHMENT_SAPPER );
@@ -2293,12 +2341,18 @@ void CObjectSentrygun::SetBuildingSize()
 //-----------------------------------------------------------------------------
 void CObjectSentrygun::MakeCarriedObject( CTFPlayer *pCarrier )
 {
+	bool bWasCarried = IsCarried();
+
 	BaseClass::MakeCarriedObject( pCarrier );
 
-	m_iOldAmmoShells = m_iAmmoShells;
-	m_iOldAmmoRockets = m_iAmmoRockets;
+	if ( !bWasCarried )
+	{
+		m_iOldAmmoShells = m_iAmmoShells;
+		m_iOldAmmoRockets = m_iAmmoRockets;
+	}
 
 	m_nShieldLevel.Set( SHIELD_NONE );
+	m_bIsWranglered = false;
 }
 
 //-----------------------------------------------------------------------------
@@ -2537,5 +2591,17 @@ void CTFProjectile_SentryRocket::Spawn()
 	UTIL_SetSize( this, vec3_origin, vec3_origin );
 
 	ResetSequence( LookupSequence("idle") );
+}
+
+//-----------------------------------------------------------------------------
+// Purpose:
+//-----------------------------------------------------------------------------
+bool CTFProjectile_SentryRocket::CanCollideWithTeammates() const
+{
+	if ( m_bPlayerControlled || !TFGameRules()->IsBetaActive() )
+	{
+		return BaseClass::CanCollideWithTeammates();
+	}
+	return false;
 }
 

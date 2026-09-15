@@ -145,6 +145,7 @@
 #include "tf_weapon_flamethrower.h"
 #include "tf_weapon_medigun.h"
 #include "tf_weapon_shovel.h"
+#include "tf_weapon_slap.h"
 
 #include "econ_holidays.h"
 #include "rtime.h"
@@ -795,6 +796,8 @@ ConVar tf_match_emulation( "tf_match_emulation", "0", FCVAR_REPLICATED | FCVAR_H
 ConVar tf_match_emulation_restartmatch( "tf_match_emulation_restartmatch", "0", FCVAR_REPLICATED | FCVAR_HIDDEN );
 ConVar tf_match_emulation_randommap( "tf_match_emulation_randommap", "1", FCVAR_REPLICATED | FCVAR_HIDDEN );
 
+ConVar tf_test_mode( "tf_test_mode", "0", FCVAR_REPLICATED );
+
 ConVar tf_tournament_prematch_warmup("tf_tournament_prematch_warmup", "1", FCVAR_REPLICATED);
 
 ConVar tf_allow_pause_in_match( "tf_allow_pause_in_match", "1", FCVAR_REPLICATED );
@@ -890,11 +893,11 @@ ConVar tf_autobalance_xp_bonus( "tf_autobalance_xp_bonus", "500", FCVAR_REPLICAT
 
 ConVar tf_competitive_item_draft("tf_competitive_item_draft", "0", FCVAR_REPLICATED);
 
+ConVar mp_humans_must_join_team( "mp_humans_must_join_team", "any", FCVAR_REPLICATED, "Restricts human players to a single team {any, blue, red, spectator}" );
+
 #ifdef GAME_DLL
 
 static const float g_flStrangeEventBatchProcessInterval = 30.0f;
-
-ConVar mp_humans_must_join_team("mp_humans_must_join_team", "any", FCVAR_REPLICATED, "Restricts human players to a single team {any, blue, red, spectator}" );
 
 void cc_tf_medieval_changed( IConVar *pConVar, const char *pOldString, float flOldValue )
 {
@@ -994,7 +997,35 @@ ConVar tf_grapplinghook_enable( "tf_grapplinghook_enable", "0", FCVAR_REPLICATED
 
 #ifdef GAME_DLL
 CUtlString s_strNextMvMPopFile;
-CON_COMMAND_F( tf_mvm_popfile, "Change to a target popfile for MvM", FCVAR_GAMEDLL )
+
+static int PopfileCompletion( char const *partial, char commands[ COMMAND_COMPLETION_MAXITEMS ][ COMMAND_COMPLETION_ITEM_LENGTH ] )
+{
+	int matches = 0;
+
+	partial += ARRAYSIZE( "tf_mvm_popfile " ) - 1;
+	const int partialLen = V_strlen( partial );
+
+	if ( TFGameRules() && g_pPopulationManager )
+	{
+		CUtlVector< CUtlString > shortNames;
+		g_pPopulationManager->FindDefaultPopulationFileShortNames( shortNames );
+
+		shortNames.Sort( CUtlString::SortCaseInsensitive );
+
+		for ( int i = 0; i < shortNames.Count() && matches < COMMAND_COMPLETION_MAXITEMS; ++i )
+		{
+			const char *popfile = shortNames[ i ];
+			if ( partialLen == 0 || !V_strncasecmp( popfile, partial, partialLen ) )
+			{
+				V_snprintf( commands[ matches++ ], COMMAND_COMPLETION_ITEM_LENGTH, "tf_mvm_popfile %s", popfile );
+			}
+		}
+	}
+
+	return matches;
+}
+
+CON_COMMAND_F_COMPLETION( tf_mvm_popfile, "Change to a target popfile for MvM", FCVAR_GAMEDLL, PopfileCompletion )
 {
 	// Listenserver host or rcon access only!
 	if ( !UTIL_IsCommandIssuedByServerAdmin() )
@@ -1201,13 +1232,26 @@ ConVar tf_competitive_required_late_join_timeout( "tf_competitive_required_late_
                                                   "How long to wait for late joiners in matches requiring full player counts before canceling the match" );
 ConVar tf_competitive_required_late_join_confirm_timeout( "tf_competitive_required_late_join_confirm_timeout", "30", FCVAR_DEVELOPMENTONLY,
                                                           "How long to wait for the GC to confirm we're in the late join pool before canceling the match" );
+
+ConVar tf_ready_countdown_reduce_per_player( "tf_ready_countdown_reduce_per_player", "30", FCVAR_NONE, "How many seconds we should reduce the countdown timer by per player readying up" );
+ConVar tf_ready_countdown_minimum( "tf_ready_countdown_minimum", "60", FCVAR_NONE, "When players ready up never reduce the countdown timer below this number of seconds" );
+
 #endif // GAME_DLL
 
 ConVar tf_gamemode_community ( "tf_gamemode_community", "0", FCVAR_REPLICATED | FCVAR_NOTIFY | FCVAR_DEVELOPMENTONLY );
 
 ConVar tf_voice_command_suspension_mode( "tf_voice_command_suspension_mode", "2", FCVAR_REPLICATED, "0 = None | 1 = No Voice Commands | 2 = Rate Limited" );
 
-ConVar tf_beta_mode("tf_beta_mode", "0", FCVAR_REPLICATED | FCVAR_NOTIFY, "Activate experimental beta features for testing.");
+ConVar tf_beta_mode( "tf_beta_mode", "0", FCVAR_REPLICATED | FCVAR_NOTIFY, "Activate experimental beta features for testing." );
+
+ConVar tf_beta_sodapopper( "tf_beta_sodapopper", "0", FCVAR_REPLICATED );
+ConVar tf_beta_syringegun( "tf_beta_syringegun", "0", FCVAR_REPLICATED );
+ConVar tf_beta_diamondback( "tf_beta_diamondback", "0", FCVAR_REPLICATED );
+ConVar tf_beta_revolver( "tf_beta_revolver", "0", FCVAR_REPLICATED );
+ConVar tf_beta_letranger( "tf_beta_letranger", "0", FCVAR_REPLICATED );
+ConVar tf_beta_smg( "tf_beta_smg", "0", FCVAR_REPLICATED );
+ConVar tf_beta_head_trauma( "tf_beta_head_trauma", "0", FCVAR_REPLICATED );
+ConVar tf_beta_knife_early_decloak("tf_beta_knife_early_decloak", "0", FCVAR_REPLICATED | FCVAR_NOTIFY);
 
 ConVar tf_preround_push_from_damage_enable( "tf_preround_push_from_damage_enable", "0", FCVAR_REPLICATED, "If enabled, this will allow players using certain type of damage to move during pre-round freeze time." );
 
@@ -1551,6 +1595,7 @@ BEGIN_NETWORK_TABLE_NOBASE( CTFGameRules, DT_TFGameRules )
 	RecvPropInt( RECVINFO( m_nSeriesNum ) ),
 	RecvPropArray3( RECVINFO_ARRAY( m_nSeriesPoints ), RecvPropInt( RECVINFO( m_nSeriesPoints[0] ) ) ),
 	RecvPropBool( RECVINFO( m_bPlayingMultiSeriesIntermission ) ),
+	RecvPropBool( RECVINFO( m_bMatchIsPlayingOut ) ),
 
 	RecvPropInt( RECVINFO( m_nForceUpgrades ) ),
 	RecvPropInt( RECVINFO( m_nForceEscortPushLogic ) ),
@@ -1627,6 +1672,7 @@ BEGIN_NETWORK_TABLE_NOBASE( CTFGameRules, DT_TFGameRules )
 	SendPropInt( SENDINFO( m_nSeriesNum ) ),
 	SendPropArray3( SENDINFO_ARRAY3( m_nSeriesPoints ), SendPropInt( SENDINFO_ARRAY( m_nSeriesPoints ) ) ),
 	SendPropBool( SENDINFO( m_bPlayingMultiSeriesIntermission ) ),
+	SendPropBool( SENDINFO( m_bMatchIsPlayingOut ) ),
 
 	SendPropInt( SENDINFO( m_nForceUpgrades ) ),
 	SendPropInt( SENDINFO( m_nForceEscortPushLogic ) ),
@@ -3509,14 +3555,17 @@ void CTFGameRules::PlayerReadyStatus_UpdatePlayerState( CTFPlayer *pTFPlayer, bo
 			// Reduce timer as each player hits Ready, but only once per-player
 			if ( !m_bPlayerReadyBefore[nEntIndex] && m_flRestartRoundTime > gpGlobals->curtime )
 			{
-				float flReduceBy = 0.0f;
-				float flReduceLimit = 15.0f;
-				if ( IsMannVsMachineMode() )
+				float flReduceBy = tf_ready_countdown_reduce_per_player.GetFloat();
+				float flReduceLimit = tf_ready_countdown_minimum.GetFloat();
+
+				const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( GetCurrentMatchGroup() );
+				if ( pMatchDesc )
 				{
-					flReduceLimit = 60.0f;
-					flReduceBy = 30.0f;
+					flReduceBy = pMatchDesc->GetReadyCountdownReducePerPlayer();
+					flReduceLimit = pMatchDesc->GetReadyCountdownMinimum();
 				}
-				else
+
+				if ( !IsMannVsMachineMode() )
 				{
 					int nBlueCount = 0;
 					int nRedCount = 0;
@@ -4512,6 +4561,31 @@ CTFGameRules::EUserNextMapVote CTFGameRules::GetWinningVote( int (&nVotes)[ EUse
 	}	
 }
 
+
+//-----------------------------------------------------------------------------
+// Purpose: Restrict team human players can join
+//-----------------------------------------------------------------------------
+int CTFGameRules::GetAssignedHumanTeam( void )
+{
+	if ( FStrEq( "blue", mp_humans_must_join_team.GetString() ) )
+	{
+		return TF_TEAM_BLUE;
+	}
+	else if ( FStrEq( "red", mp_humans_must_join_team.GetString() ) )
+	{
+		return TF_TEAM_RED;
+	}
+	else if ( FStrEq( "spectator", mp_humans_must_join_team.GetString() ) )
+	{
+		return TEAM_SPECTATOR;
+	}
+	else
+	{
+		return TEAM_ANY;
+	}
+}
+
+
 #ifdef GAME_DLL
 void CTFGameRules::KickPlayersNewMatchIDRequestFailed()
 {
@@ -4809,6 +4883,224 @@ bool CTFGameRules::CanGoToStalemate( void )
 	}
 
 	return BaseClass::CanGoToStalemate();
+}
+
+//-----------------------------------------------------------------------------
+// Purpose:
+//-----------------------------------------------------------------------------
+bool CTFGameRules::HandleStalemateConditions( void )
+{
+#ifdef GAME_DLL
+	if ( IsCommunityGameMode() )
+	{
+		return false;
+	}
+
+	if ( IsAttackDefenseMode() )
+	{
+		CTeamControlPointMaster* pMaster = g_hControlPointMasters.Count() ? g_hControlPointMasters[0] : NULL;
+
+		if ( !m_bForceMapReset && pMaster && pMaster->PlayingMiniRounds() && pMaster->ShouldPlayAllControlPointRounds() )
+		{
+			// don't skip mini-rounds
+			return false;
+		}
+
+		// this will tell the stopwatch timer to force end.
+		return true;
+	}
+
+	const bool bPasstime = IsPasstimeMode(); 
+	if ( bPasstime || m_nGameType == TF_GAMETYPE_CTF || IsPowerupMode() )
+	{
+		// first check the teams
+		int iScoreLimit = bPasstime ? tf_passtime_scores_per_round.GetInt() : tf_flag_caps_per_round.GetInt();
+		if ( iScoreLimit > 0 )
+		{
+			int      iMaxCaps = -1;
+			int		 iMinLead = INT_MAX;
+			int		 iMaxTeam = TEAM_UNASSIGNED;
+
+			// check to see if any team has won a "round"
+			CTFTeamManager* pTeamMgr = TFTeamMgr();
+			int nTeamCount = pTeamMgr->GetTeamCount();
+			for ( int iTeam = FIRST_GAME_TEAM; iTeam < nTeamCount; ++iTeam )
+			{
+				int iCaps = pTeamMgr->GetFlagCaptures( iTeam );
+				if ( iCaps > iMaxCaps )
+				{
+					iMaxCaps = iCaps;
+					iMaxTeam = iTeam;
+				}
+				else
+				{
+					int iLead = iMaxCaps - iCaps;
+					if ( iLead < iMinLead )
+					{
+						iMinLead = iLead;
+					}
+				}
+			}
+
+			if ( iMaxCaps == -1 || iMaxTeam == TEAM_UNASSIGNED )
+			{
+				return false;
+			}
+
+			bool bTeamCanCatchUp;
+			if ( iMinLead == 0 )
+			{
+				// if the teams are even
+				bTeamCanCatchUp = true;
+			}
+			else if ( iMinLead == 1 )
+			{
+				// if the leading team is only 1 ahead, we should check if a team is catching up with a taken flag or ball
+				bTeamCanCatchUp = false;
+				if ( bPasstime )
+				{
+					if ( g_pPasstimeLogic && !g_pPasstimeLogic->ShouldEndOvertime() )
+					{
+						bTeamCanCatchUp = true;
+					}
+				}
+				else
+				{
+					for ( int i = 0; i < ICaptureFlagAutoList::AutoList().Count(); ++i )
+					{
+						CCaptureFlag* pFlag = static_cast<CCaptureFlag*>( ICaptureFlagAutoList::AutoList()[i] );
+						if ( pFlag->IsDropped() || pFlag->IsStolen() )
+						{
+							bTeamCanCatchUp = true;
+						}
+					}
+				}
+			}
+			else
+			{
+				bTeamCanCatchUp = false;
+			}
+
+			if ( !bTeamCanCatchUp )
+			{
+				SetWinningTeam( iMaxTeam, WINREASON_TIMELIMIT, true, false );
+				return true;
+			}
+			else
+			{
+				// if we can catch up, then set the limit to +1 the max
+				int iCapLimit = iMaxCaps + 1;
+				if ( bPasstime )
+				{
+					if ( iCapLimit < tf_passtime_scores_per_round.GetInt() )
+					{
+						tf_passtime_scores_per_round.SetValue( iCapLimit );
+					}
+				}
+				else
+				{
+					if ( iCapLimit < tf_flag_caps_per_round.GetInt() )
+					{
+						tf_flag_caps_per_round.SetValue( iCapLimit );
+					}
+				}
+				return false;
+			}
+		}
+		return false;
+	}
+
+	bool bBasedOnScore = true;
+	
+	// koth
+	if ( IsInKothMode() )
+	{
+#if 0
+		// clamp the koth timers down to 1 second
+		CTeamRoundTimer* pBluTimer = GetBlueKothRoundTimer();
+		if ( pBluTimer )
+		{
+			pBluTimer->SetTimeRemaining( 1 );
+		}
+
+		CTeamRoundTimer* pRedTimer = GetRedKothRoundTimer();
+		if ( pRedTimer )
+		{
+			pRedTimer->SetTimeRemaining( 1 );
+		}
+#endif
+	}
+
+	// payload race
+	if ( m_nGameType == TF_GAMETYPE_ESCORT && HasMultipleTrains() )
+	{
+		// multi-stage payload race don't have a stalemate case. they only play for 1 round each time anyway.
+		CTeamControlPointMaster* pMaster = ( g_hControlPointMasters.Count() ) ? g_hControlPointMasters[0] : NULL;
+		if ( pMaster && pMaster->PlayingMiniRounds() && pMaster->GetNumRounds() > 1 )
+		{
+			return false;
+		}
+	}
+
+	if ( m_nGameType == TF_GAMETYPE_PD )
+	{
+	}
+
+	if ( m_nGameType == TF_GAMETYPE_CP )
+	{
+	}
+
+	if ( bBasedOnScore )
+	{
+		CTFTeam* pMaxTeam = NULL;
+		int iMaxScore = 0;
+		int nMinLead = INT_MAX;
+		for ( int iTeam = LAST_SHARED_TEAM + 1; iTeam < GetNumberOfTeams(); iTeam++ )
+		{
+			CTFTeam *pTeam = GetGlobalTFTeam( iTeam );
+			if ( !pTeam )
+				continue;
+			if ( pTeam->GetScore() > iMaxScore )
+			{
+				iMaxScore = pTeam->GetScore();
+				pMaxTeam = pTeam;
+			}
+			else
+			{
+				int nLead = iMaxScore - pTeam->GetScore();
+				if ( nLead < nMinLead )
+				{
+					nMinLead = nLead;
+				}
+			}
+		}
+
+		if ( !pMaxTeam )
+		{
+			return false;
+		}
+
+		// if the teams are even, then just whoever wins the next one
+		if ( nMinLead == 0 )
+		{
+			int iNewWinLimit = iMaxScore + 1;
+			if ( iNewWinLimit < mp_winlimit.GetInt() )
+			{
+				mp_winlimit.SetValue( iNewWinLimit );
+			}
+			return false;
+		}
+		else
+		{
+			SetWinningTeam( pMaxTeam->GetTeamNumber(), WINREASON_TIMELIMIT, true, false );
+			return true;
+		}
+	}
+
+	return false;
+#else
+	return false;
+#endif
 }
 
 
@@ -5515,7 +5807,7 @@ void SpawnRunes( void )
 void CTFGameRules::RespawnPlayers( bool bForceRespawn, bool bTeam, int iTeam )
 {
 	// TODO(mcoms): not just match
-	if ( !bTeam && ( IsCompetitiveMode() || IsEmulatingMatch() ) && m_flMatchSummaryTeleportTime < 0 )
+	if ( !bTeam && ( IsCompetitiveMode() || IsEmulatingMatch() ) && m_flMatchSummaryTeleportTime < 0 && !m_bAllowBetweenRounds )
 	{
 		bool bShouldSkipRespawn = false;
 		// Skip the respawn at the beginning of a round in casual/comp mode since we already
@@ -5816,6 +6108,7 @@ void CTFGameRules::HandleTeamScoreModify( int iTeam, int iScore )
 //-----------------------------------------------------------------------------
 void CTFGameRules::MarkStopWatchTime( void )
 {
+	// TODO(mcoms): make sure we only mark once per point
 	if ( IsInStopWatch() == true )
 	{
 		if ( GetStopWatchTimer() )
@@ -5925,7 +6218,9 @@ void CTFGameRules::StopWatchModeThink( void )
 		ETFMatchGroup eMatchGroup = GetCurrentMatchGroupWithEmulation();
 		if ( GetMatchGroupDescription( eMatchGroup ) && GetMatchGroupDescription( eMatchGroup )->BUsesMultiSeries() && !TFGameRules()->IsCommunityGameMode() )
 		{
-			bCanForceEnd = false; // Multi-series stopwatch uses the timer just for points comparison; it doesn't forcefully end the round.
+			// Multi-series stopwatch uses the timer just for points comparison; it doesn't forcefully end the round.
+			// however, if we're in stalemate time, we can force the round to end.
+			bCanForceEnd = !m_bCanHandleStalemate;
 		}
 
 		int iAttackerScore = pAttacker->GetScore();
@@ -6144,7 +6439,7 @@ void CTFGameRules::SetSetup( bool bSetup )
 	ManageStopwatchTimer( bSetup );
 }
 
-ConVar tf_casual_spawn_bots("tf_casual_spawn_bots", "0");
+ConVar tf_casual_spawn_bots("tf_casual_spawn_bots", "1");
 ConVar tf_comp_spawn_bots("tf_comp_spawn_bots", "1");
 
 void CTFGameRules::SpawnMatchBots( void )
@@ -6160,13 +6455,18 @@ void CTFGameRules::SpawnMatchBots( void )
 		tf_bot_difficulty.SetValue(bIsCompetitive ? 3 : 1);
 		static ConVarRef tf_bot_quota( "tf_bot_quota" );
 		int iBotQuota;
-		if (pMatch)
+		if ( pMatch )
 		{
-			iBotQuota = (int)pMatch->GetCanonicalMatchSize();
+			iBotQuota = bIsCompetitive ? ( int )pMatch->GetCanonicalMatchSize() : (( int )pMatch->GetCanonicalMatchSize() * 0.75f);
 		}
 		else
 		{
+			// TODO(mcoms): this hasn't playtested well with the low player counts plus it exposes lots of bugs in our logic
+#if 0
+			iBotQuota = bIsCompetitive ? 12 : (24 * 0.75f);
+#else
 			iBotQuota = bIsCompetitive ? 12 : 24;
+#endif
 		}
 		tf_bot_quota.SetValue( iBotQuota );
 		static ConVarRef tf_bot_quota_mode( "tf_bot_quota_mode" );
@@ -6876,7 +7176,15 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 	CTFPlayer *pVictim = ToTFPlayer( pVictimBaseEntity );
 	CBaseEntity *pAttacker = info.GetAttacker();
 	CTFPlayer *pTFAttacker = ToTFPlayer( pAttacker );
-	CTFWeaponBase *pWeapon = dynamic_cast<CTFWeaponBase *>( info.GetWeapon() );
+	CTFWeaponBase* pWeapon = dynamic_cast<CTFWeaponBase*>( info.GetWeapon() );
+	// TODO(mcoms): reconcile this with damage info
+	CTFWeaponBase* pOriginalWeapon = pWeapon;
+	CBaseEntity* pInflictor = info.GetInflictor();
+	CBaseProjectile* pProjectile = pInflictor->IsBaseProjectile() ? dynamic_cast<CBaseProjectile*>( pInflictor ) : NULL;
+	if ( pProjectile )
+	{
+		pOriginalWeapon = dynamic_cast<CTFWeaponBase*>( pProjectile->GetOriginalLauncher() );
+	}
 
 	int iAttackIgnoresResists = 0;
 	CALL_ATTRIB_HOOK_INT_ON_OTHER( pWeapon, iAttackIgnoresResists, mod_pierce_resists_absorbs );
@@ -6909,6 +7217,18 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 		info.SetCritType( CTakeDamageInfo::CRIT_FULL );
 	}
 
+	if ( pTFAttacker != pVictim )
+	{
+		if ( info.GetCritType() == CTakeDamageInfo::CRIT_FULL )
+		{
+			eBonusEffect = kBonusEffect_Crit;
+		}
+		else if ( info.GetCritType() == CTakeDamageInfo::CRIT_MINI )
+		{
+			eBonusEffect = kBonusEffect_MiniCrit;
+	}
+	}
+
 	// First figure out whether this is going to be a full forced crit for some specific reason. It's
 	// important that we do this before figuring out whether we're going to be a minicrit or not.
 
@@ -6932,6 +7252,7 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 						bitsDamage |= DMG_CRITICAL;
 						info.AddDamageType( DMG_CRITICAL );
 						info.SetCritType( CTakeDamageInfo::CRIT_FULL );
+						eBonusEffect = kBonusEffect_Crit;
 
 						if ( condition_to_attribute_translation[i] == TF_COND_DISGUISED || 
 							 condition_to_attribute_translation[i] == TF_COND_DISGUISING )
@@ -6960,6 +7281,7 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 				bitsDamage |= DMG_CRITICAL;
 				info.AddDamageType( DMG_CRITICAL );
 				info.SetCritType( CTakeDamageInfo::CRIT_FULL );
+				eBonusEffect = kBonusEffect_Crit;
 
 				if ( pWeapon && ( pWeapon->GetWeaponID() == TF_WEAPON_BREAKABLE_SIGN ) )
 				{
@@ -6985,6 +7307,7 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 						bitsDamage |= DMG_CRITICAL;
 						info.AddDamageType( DMG_CRITICAL );
 						info.SetCritType( CTakeDamageInfo::CRIT_FULL );
+						eBonusEffect = kBonusEffect_Crit;
 
 						if ( condition_to_attribute_translation[ i ] == TF_COND_DISGUISED || 
 							 condition_to_attribute_translation[ i ] == TF_COND_DISGUISING )
@@ -7016,6 +7339,7 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 					bitsDamage |= DMG_CRITICAL;
 					info.AddDamageType( DMG_CRITICAL );
 					info.SetCritType( CTakeDamageInfo::CRIT_FULL );
+					eBonusEffect = kBonusEffect_Crit;
 				}
 				else
 				{
@@ -7038,6 +7362,7 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 				bitsDamage |= DMG_CRITICAL;
 				info.AddDamageType( DMG_CRITICAL );
 				info.SetCritType( CTakeDamageInfo::CRIT_FULL );
+				eBonusEffect = kBonusEffect_Crit;
 			}
 		}
 	}
@@ -7050,7 +7375,7 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 
 	// Figure out if it's a minicrit or not
 	// But we never minicrit ourselves.
-	if ( pAttacker != pVictimBaseEntity )
+	if ( pTFAttacker != pVictim )
 	{
 		// attack_minicrits_and_consumes_burning
 		if ( pWeapon && pTFAttacker && pVictim && pVictim->m_Shared.InCond( TF_COND_BURNING ) )
@@ -7074,11 +7399,24 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 			}
 		}
 
+		if ( pWeapon && pWeapon->GetWeaponID() == TF_WEAPON_SLAP )
+		{
+			CTFSlap *pSlap = dynamic_cast< CTFSlap* >( pWeapon );
+			if ( pSlap && pSlap->IsSuperSlap() )
+			{
+				if ( info.GetCritType() == CTakeDamageInfo::CRIT_NONE )
+				{
+					info.SetCritType( CTakeDamageInfo::CRIT_MINI );
+					eBonusEffect = kBonusEffect_MiniCrit;
+				}
+			}
+		}
+
 		if ( info.GetCritType() == CTakeDamageInfo::CRIT_NONE )
 		{
 			CBaseEntity *pInflictor = info.GetInflictor();
-			CTFGrenadePipebombProjectile *pBaseGrenade = dynamic_cast< CTFGrenadePipebombProjectile* >( pInflictor );
-			CTFBaseRocket *pBaseRocket = dynamic_cast< CTFBaseRocket* >( pInflictor );
+			CTFGrenadePipebombProjectile *pBaseGrenade = pProjectile ? dynamic_cast< CTFGrenadePipebombProjectile* >( pProjectile ) : NULL;
+			CTFBaseRocket *pBaseRocket = pProjectile && !pBaseGrenade ? dynamic_cast<CTFBaseRocket*>( pProjectile ) : NULL;
 
 			if ( pVictim && ( pVictim->m_Shared.InCond( TF_COND_URINE ) ||
 			                  pVictim->m_Shared.InCond( TF_COND_MARKEDFORDEATH ) ||
@@ -7115,7 +7453,7 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 			}
 			else if ( ( pInflictor && pInflictor->IsPlayer() == false ) && ( ( pBaseRocket && pBaseRocket->GetDeflected() ) || ( pBaseGrenade && pBaseGrenade->GetDeflected() && ( pBaseGrenade->ShouldMiniCritOnReflect() ) ) ) )
 			{
-				if (tf_deflect_minicrits.GetBool())
+				if ( tf_deflect_minicrits.GetBool() )
 				{
 					// Reflected rockets, grenades (non-remote detonate), arrows always mini-crit
 					info.SetCritType(CTakeDamageInfo::CRIT_MINI);
@@ -7151,6 +7489,7 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 			}
 			else if ( info.GetDamageCustom() == TF_DMG_CUSTOM_FLARE_PELLET )
 			{
+				// TODO(mcoms): sticky crit hit will prevent this from overriding damage
 				CBaseEntity *pInflictor = info.GetInflictor();
 				CTFProjectile_Flare *pFlare = dynamic_cast< CTFProjectile_Flare* >( pInflictor );
 				if ( pFlare && pFlare->IsFromTaunt() && pFlare->GetTimeAlive() < 0.05f )
@@ -7387,6 +7726,11 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 					bitsDamage &= ~DMG_CRITICAL;
 					info.SetDamageType( info.GetDamageType() & (~DMG_CRITICAL) );
 					info.SetCritType( CTakeDamageInfo::CRIT_NONE );
+					if ( eBonusEffect == kBonusEffect_MiniCrit || eBonusEffect == kBonusEffect_Crit )
+					{
+						eBonusEffect = kBonusEffect_None;
+						pVictim->SetAttackBonusEffect( eBonusEffect );
+					}
 				}
 			}
 		}
@@ -7433,21 +7777,20 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 	// Use defense buffs if it's not a backstab or direct crush damage (telefrage, etc.)
 	if ( pVictim && info.GetDamageCustom() != TF_DMG_CUSTOM_BACKSTAB && ( info.GetDamageType() & DMG_CRUSH ) == 0 )
 	{
-#if defined(MCOMS_BALANCE_PACK)
-		if ( !iAttackIgnoresResists && pVictim->m_Shared.InCond( TF_COND_DEFENSEBUFF ) )
-#else
-		if ( pVictim->m_Shared.InCond( TF_COND_DEFENSEBUFF ) )
-#endif
+		if ( ( IsBetaActive() ? !iAttackIgnoresResists : true ) && pVictim->m_Shared.InCond( TF_COND_DEFENSEBUFF ) )
 		{
 			// We take no crits of any kind...
 			if( eBonusEffect == kBonusEffect_MiniCrit || eBonusEffect == kBonusEffect_Crit )
+			{
 				eBonusEffect = kBonusEffect_None;
+				pVictim->SetAttackBonusEffect( eBonusEffect );
+			}
+			
 			info.SetCritType( CTakeDamageInfo::CRIT_NONE );
+			
 			bAllSeeCrit = false;
 			bShowDisguisedCrit = false;
-
 			pVictim->SetSeeCrit( bAllSeeCrit, false, bShowDisguisedCrit );
-			pVictim->SetAttackBonusEffect( eBonusEffect );
 
 			bitsDamage &= ~DMG_CRITICAL;
 			info.SetDamageType( bitsDamage );
@@ -7494,35 +7837,37 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 		int iForceCritDmgFalloff = 0;
 		CALL_ATTRIB_HOOK_INT_ON_OTHER( pWeapon, iForceCritDmgFalloff, crit_dmg_falloff );
 
-#if defined(MCOMS_BALANCE_PACK)
-		// SMG headshots falloff
-		if ( bCrit && pWeapon && pWeapon->GetWeaponID() == TF_WEAPON_SMG )
+		if ( IsBetaActive() && tf_beta_smg.GetBool() )
 		{
-			iForceCritDmgFalloff = 1;
-			flDamage *= 0.5f;
+			// SMG headshots falloff
+			if ( bCrit && pWeapon && pWeapon->GetWeaponID() == TF_WEAPON_SMG )
+			{
+				iForceCritDmgFalloff = 1;
+				flDamage *= 0.5f;
+			}
 		}
-#endif
 
 		bool bIsPrecisionRevolver = false;
 
-#if defined(MCOMS_BALANCE_PACK)
-		// All revolver headshots falloff
-		if ( bCrit && pWeapon && pWeapon->GetWeaponID() == TF_WEAPON_REVOLVER )
+		if ( IsBetaActive() && tf_beta_revolver.GetBool() )
 		{
-			iForceCritDmgFalloff = 1;
-			int iMode = 0;
-			CALL_ATTRIB_HOOK_INT_ON_OTHER(pWeapon, iMode, set_weapon_mode);
-			if ( iMode == 1 )
+			// All revolver headshots falloff
+			if ( bCrit && pWeapon && pWeapon->GetWeaponID() == TF_WEAPON_REVOLVER )
 			{
-				bIsPrecisionRevolver = true;
-			}
-			else if ( !pWeapon->CanHaveRevengeCrits() )
-			{
-				// 30% damage penalty on crits
-				flDamage *= 0.7f;
+				iForceCritDmgFalloff = 1;
+				int iMode = 0;
+				CALL_ATTRIB_HOOK_INT_ON_OTHER( pWeapon, iMode, set_weapon_mode );
+				if ( iMode == 1 )
+				{
+					bIsPrecisionRevolver = true;
+				}
+				else if ( !pWeapon->CanHaveRevengeCrits() )
+				{
+					// 30% damage penalty on crits
+					flDamage *= 0.7f;
+				}
 			}
 		}
-#endif
 
 		// Minicrits still get short range damage bonus
 		bool bForceCritFalloff = ( bitsDamage & DMG_USEDISTANCEMOD ) && 
@@ -7696,24 +8041,25 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 					flRandomDamage *= 1.5f;
 				}
 				break;
-#if defined(MCOMS_BALACNE_PACK)
 			case TF_WEAPON_REVOLVER:
-				// Revolvers falloff more harshly at long range
-				if (flRandomRangeVal < 0.5f && bCrit)
+				if ( IsBetaActive() && tf_beta_revolver.GetBool() )
 				{
-					if (flRandomRangeVal < 0.1f)
+					// Revolvers falloff more harshly at long range
+					if ( flRandomRangeVal < 0.5f && bCrit )
 					{
-						flRandomDamage *= bIsPrecisionRevolver ? 1.2f : 1.5f;
+						if ( flRandomRangeVal < 0.1f )
+						{
+							flRandomDamage *= bIsPrecisionRevolver ? 1.2f : 1.5f;
+						}
+						else
+						{
+							flRandomDamage *= bIsPrecisionRevolver ? 1.0f : 1.2f;
+						}
+						// can't reduce the crit below the actual damage
+						flRandomDamage = Min( flRandomDamage, flDamage * 0.666666f );
 					}
-					else
-					{
-						flRandomDamage *= bIsPrecisionRevolver ? 1.0f : 1.2f;
-					}
-					// can't reduce the crit below the actual damage
-					flRandomDamage = min(flRandomDamage, flDamage * 0.666666f);
 				}
 				break;
-#endif
 			}
 		}
 
@@ -7772,7 +8118,8 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 			info.SetCritType( CTakeDamageInfo::CRIT_MINI );
 			if ( pVictim && bDemote )
 			{
-				pVictim->SetAttackBonusEffect( kBonusEffect_MiniCrit );
+				eBonusEffect = kBonusEffect_MiniCrit;
+				pVictim->SetAttackBonusEffect( eBonusEffect );
 			}
 
 			// Any condition assist stats to send out?
@@ -7870,23 +8217,19 @@ bool CTFGameRules::ApplyOnDamageModifyRules( CTakeDamageInfo &info, CBaseEntity 
 			flDamage *= flDmgMult;
 		}
 
-		#if defined(MCOMS_BALANCE_PACK)
 		float fBaseDamage = flDamage;
-		#endif
 
 		flDamage += flCritDamage;
 
-		#if defined(MCOMS_BALANCE_PACK)
-		if (fBaseDamage < 150.0f && flCritDamage > 0 && pWeapon && WeaponID_IsSniperRifle(pWeapon->GetWeaponID()) && IsHeadshot(info.GetDamageCustom()))
+		if ( IsBetaActive() && tf_beta_head_trauma.GetBool() && fBaseDamage < 150.0f && flCritDamage > 0 && pWeapon && WeaponID_IsSniperRifle( pWeapon->GetWeaponID() ) && IsHeadshot( info.GetDamageCustom() ) )
 		{
 			// Check for headshot damage modifiers
 			float flHeadshotModifier = 1.0f;
-			CALL_ATTRIB_HOOK_FLOAT_ON_OTHER(pAttacker, flHeadshotModifier, headshot_damage_modify);
+			CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( pAttacker, flHeadshotModifier, headshot_damage_modify );
 
 			// last 25 headshot damage goes into bleed now
-			flDamage -= MIN(fBaseDamage, 25.0f * flHeadshotModifier);
+			flDamage -= Min( fBaseDamage, 25.0f * flHeadshotModifier );
 		}
-		#endif
 	}
 
 	if ( pTFAttacker && pTFAttacker->IsPlayerClass( TF_CLASS_SPY ) )
@@ -8387,52 +8730,55 @@ float CTFGameRules::ApplyOnDamageAliveModifyRules( const CTakeDamageInfo &info, 
 				}
 			}
 
-#if defined(MCOMS_BALANCE_PACK)
-			if ( pVictim->GetActiveWeapon() && pVictim->GetActiveTFWeapon()->GetWeaponID() == TF_WEAPON_SHOVEL && gpGlobals->curtime >= pVictim->GetActiveTFWeapon()->GetLastReadyTime() )
+			if ( IsBetaActive() )
 			{
-				CTFShovel* pShovel = static_cast<CTFShovel*>( pVictim->GetActiveTFWeapon() );
-				if ( pShovel->HasDamageBoost() )
+				if ( pVictim->GetActiveWeapon() && pVictim->GetActiveTFWeapon()->GetWeaponID() == TF_WEAPON_SHOVEL && gpGlobals->curtime >= pVictim->GetActiveTFWeapon()->GetLastReadyTime() )
 				{
-					float flOriginalDamage = flDamageBase;
-					float flVictimHealthRatio = ( pVictim->GetHealth() - flRealDamage ) / pVictim->GetMaxHealth();
-					if ( flVictimHealthRatio <= 0.5f )
+					CTFShovel* pShovel = static_cast<CTFShovel*>( pVictim->GetActiveTFWeapon() );
+					if ( pShovel->HasDamageBoost() )
 					{
-						flDamageBase *= RemapValClamped( flVictimHealthRatio, 0.5f, 0.1f, 0.8f, 0.5f );
-					}
-					if ( flOriginalDamage != flDamageBase )
-					{
-						pVictim->PlayDamageResistSound(flOriginalDamage, flDamageBase);
+						float flOriginalDamage = flDamageBase;
+						float flVictimHealthRatio = ( pVictim->GetHealth() - flRealDamage ) / pVictim->GetMaxHealth();
+						if ( flVictimHealthRatio <= 0.5f )
+						{
+							flDamageBase *= RemapValClamped( flVictimHealthRatio, 0.5f, 0.1f, 0.8f, 0.5f );
+						}
+						if ( flOriginalDamage != flDamageBase )
+						{
+							pVictim->PlayDamageResistSound( flOriginalDamage, flDamageBase );
+						}
 					}
 				}
 			}
-#endif
 
-#if defined(MCOMS_BALANCE_PACK)
-			if ( pVictim->GetActiveTFWeapon() && pVictim->GetActiveTFWeapon()->GetWeaponID() == TF_WEAPON_SYRINGEGUN_MEDIC)
+			static ConVarRef tf_beta_syringegun( "tf_beta_syringegun" );
+			if ( IsBetaActive() && tf_beta_syringegun.GetBool() )
 			{
-				bool bShouldResist = true;
-				float flClassResourceLevelMod = 1.0f;
-				CALL_ATTRIB_HOOK_FLOAT_ON_OTHER(pVictim->GetActiveTFWeapon(), flClassResourceLevelMod, mult_player_movespeed_resource_level);
-				if (flClassResourceLevelMod != 1.0f)
+				if ( pVictim->GetActiveTFWeapon() && pVictim->GetActiveTFWeapon()->GetWeaponID() == TF_WEAPON_SYRINGEGUN_MEDIC)
 				{
-					bShouldResist = false;
-				}
-				int iModHealthOnHit = 0;
-				CALL_ATTRIB_HOOK_INT_ON_OTHER(pVictim->GetActiveTFWeapon(), iModHealthOnHit, add_onhit_addhealth);
-				if (iModHealthOnHit)
-				{
-					bShouldResist = false;
-				}
-				if (bShouldResist)
-				{
-					CWeaponMedigun* pMedigun = dynamic_cast<CWeaponMedigun*>(pVictim->Weapon_OwnsThisID(TF_WEAPON_MEDIGUN));
-					if (pMedigun)
+					bool bShouldResist = true;
+					float flClassResourceLevelMod = 1.0f;
+					CALL_ATTRIB_HOOK_FLOAT_ON_OTHER(pVictim->GetActiveTFWeapon(), flClassResourceLevelMod, mult_player_movespeed_resource_level);
+					if (flClassResourceLevelMod != 1.0f)
 					{
-						flDamageBase *= RemapValClamped(pMedigun->GetChargeLevel(), 0.f, 1.f, 1.f, 0.65f);
+						bShouldResist = false;
+					}
+					int iModHealthOnHit = 0;
+					CALL_ATTRIB_HOOK_INT_ON_OTHER(pVictim->GetActiveTFWeapon(), iModHealthOnHit, add_onhit_addhealth);
+					if (iModHealthOnHit)
+					{
+						bShouldResist = false;
+					}
+					if (bShouldResist)
+					{
+						CWeaponMedigun* pMedigun = dynamic_cast<CWeaponMedigun*>(pVictim->Weapon_OwnsThisID(TF_WEAPON_MEDIGUN));
+						if (pMedigun)
+						{
+							flDamageBase *= RemapValClamped(pMedigun->GetChargeLevel(), 0.f, 1.f, 1.f, 0.65f);
+						}
 					}
 				}
 			}
-#endif
 		}
 
 		// If the damage changed at all play the resist sound
@@ -8616,6 +8962,10 @@ float CTFGameRules::ApplyOnDamageAliveModifyRules( const CTakeDamageInfo &info, 
 				// If we attacked ourselves, hurt no other players, and it is a blast,
 				// check the attribute that reduces rocket jump damage.
 				CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( info.GetAttacker(), flRealDamage, rocket_jump_dmg_reduction );
+			}
+			if ( info.GetDamageCustom() == TF_DMG_CUSTOM_STICKBOMB_EXPLOSION && info.GetDamage() < 150.0f )
+			{
+				flRealDamage *= 0.75f;
 			}
 			outParams.bSelfBlastDmg = true;
 		}
@@ -9317,9 +9667,9 @@ void CTFGameRules::Think()
 			if ( bCanQuickReset )
 			{
 				bool bWillLeaveMap = false;
-				const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroup() );
+				const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroupWithEmulation() );
 				static ConVarRef tf_match_emulation_restartmatch( "tf_match_emulation_restartmatch" );
-				if ( pMatchDesc || TFGameRules()->IsEmulatingMatch() && !tf_match_emulation_restartmatch.GetBool() )
+				if ( pMatchDesc && !tf_match_emulation_restartmatch.GetBool() )
 				{
 					bWillLeaveMap = true;
 				}
@@ -9342,6 +9692,7 @@ void CTFGameRules::Think()
 					m_bStartMatchRoundImmediately = PlayerReadyStatus_ArePlayersOnTeamReady( TF_TEAM_BLUE ) && PlayerReadyStatus_ArePlayersOnTeamReady( TF_TEAM_RED );
 					if ( !ShouldStartMatchRoundImmediately() )
 					{
+						m_flCompModeRespawnPlayersAtMatchStart = gpGlobals->curtime;
 						SetAllowBetweenRounds( true );
 						PlayerReadyStatus_ResetState();
 						MatchSummaryEnd();
@@ -9477,7 +9828,7 @@ void CTFGameRules::Think()
 			}
 		}
 
-		if (IsCompetitiveMode() || IsEmulatingMatch())
+		if ( IsCompetitiveMode() || IsEmulatingMatch() )
 		{
 			const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription(GetCurrentMatchGroup());
 			if (pMatch)
@@ -11159,21 +11510,16 @@ bool CTFGameRules::AllowSpectatorModeChange()
 	bool bAllowSpecModeChange = TFGameRules()->IsInTournamentMode() ? TFGameRules()->IsMannVsMachineMode() : true;
 
 	// new behavior for Valve casual, competitive, and mvm matches
-	const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription(TFGameRules()->GetCurrentMatchGroup());
-	if (pMatchDesc)
+	const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroupWithEmulation() );
+	if ( pMatchDesc )
 	{
 		bAllowSpecModeChange = pMatchDesc->BAllowSpectatorModeChange();
-	}
-
-	if (TFGameRules()->IsEmulatingMatch() == 1)
-	{
-		bAllowSpecModeChange = true;
 	}
 
 	// TODO(mcoms)
 #if 0
 	// competitive games now allow spec mode changes due to visibility checks
-	if (TFGameRules()->IsCompetitiveGame())
+	if ( TFGameRules()->IsCompetitiveGame() )
 	{
 		bAllowSpecModeChange = true;
 	}
@@ -11828,6 +12174,9 @@ void CTFGameRules::ClientSettingsChanged( CBasePlayer *pPlayer )
 
 	// keep track of their tf_medigun_autoheal value
 	pTFPlayer->SetMedigunAutoHeal( Q_atoi( engine->GetClientConVarValue( pPlayer->entindex(), "tf_medigun_autoheal" ) ) > 0 );
+
+	// keep track of their tf_demoman_charge_steering_legacy value
+	pTFPlayer->SetLegacyChargeSteering( Q_atoi( engine->GetClientConVarValue( pPlayer->entindex(), "tf_demoman_charge_steering_legacy" ) ) > 0 );
 
 	// keep track of their autocallers values
 	const bool bShouldAutoCallTransmit = Q_atoi( engine->GetClientConVarValue( pPlayer->entindex(), "hud_medicautocallers" ) ) > 0 && Q_atoi( engine->GetClientConVarValue( pPlayer->entindex(), "hud_medicautocallersglow" ) ) > 0;
@@ -12948,6 +13297,8 @@ void CTFGameRules::PlayerKilled( CBasePlayer *pVictim, const CTakeDamageInfo &in
 				{
 					pOwner->SetMaxSentryKills( iKills );
 				}
+
+				CTF_GameStats.Event_PlayerCreatedBuilding( pOwner, pObject );
 
 				// if we just got 10 kills with one sentry, tell the owner's client, which will award achievement if it doesn't have it already
 				if ( iKills == 10 )
@@ -14666,7 +15017,13 @@ void CTFGameRules::DeathNotice( CBasePlayer *pVictim, const CTakeDamageInfo &inf
 		event->SetString( "weapon", killer_weapon_name );
 		event->SetString( "weapon_logclassname", killer_weapon_log_name );
 		event->SetInt( "weaponid", iWeaponID );
-		event->SetInt( "damagebits", info.GetDamageType() );
+		// TODO(mcoms): DMG_CRITICAL cleanup
+		int dmgType = info.GetDamageType();
+		if ( info.GetCritType() == CTakeDamageInfo::CRIT_FULL )
+		{
+			dmgType |= DMG_CRITICAL;
+		}
+		event->SetInt( "damagebits", dmgType );
 		event->SetInt( "customkill", info.GetDamageCustom() );
 		event->SetInt( "inflictor_entindex", pInflictor ? pInflictor->entindex() : -1 );
 		event->SetInt( "priority", 7 );	// HLTV event priority, not transmitted
@@ -15415,7 +15772,28 @@ void CTFGameRules::SendWinPanelInfo( bool bGameOver )
 
 		if ( mvpEvent )
 		{
-			mvpEvent->SetInt("winning_team", m_iWinningTeam);
+			int nOverallWinningTeam = TEAM_UNASSIGNED;
+			ETFMatchGroup eMatchGroup = GetCurrentMatchGroupWithEmulation();
+			if ( GetMatchGroupDescription( eMatchGroup ) && GetMatchGroupDescription( eMatchGroup )->BUsesMultiSeries() )
+			{
+				int nRedSeriesPoints = GetSeriesPoints( TFGameRules()->GetGCTeamForGameTeam( TF_TEAM_RED ) );
+				int nBlueSeriesPoints = GetSeriesPoints( TFGameRules()->GetGCTeamForGameTeam( TF_TEAM_BLUE ) );
+				if ( nRedSeriesPoints > nBlueSeriesPoints )
+				{
+					nOverallWinningTeam = TF_TEAM_RED;
+				}
+				else if ( nBlueSeriesPoints > nRedSeriesPoints )
+				{
+					nOverallWinningTeam = TF_TEAM_BLUE;
+				}
+			}
+
+			if ( nOverallWinningTeam == TEAM_UNASSIGNED )
+			{
+				nOverallWinningTeam = m_iWinningTeam;
+			}
+
+			mvpEvent->SetInt("winning_team", nOverallWinningTeam);
 
 			// build a vector of players & round scores
 			CUtlVector<PlayerRoundScore_t> vecPlayerScore;
@@ -15426,7 +15804,7 @@ void CTFGameRules::SendWinPanelInfo( bool bGameOver )
 					continue;
 				// filter out spectators and, if not stalemate, all players not on winning team
 				int iPlayerTeam = pTFPlayer->GetTeamNumber();
-				if ( ( iPlayerTeam < FIRST_GAME_TEAM ) || ( m_iWinningTeam != TEAM_UNASSIGNED && ( m_iWinningTeam != iPlayerTeam ) ) )
+				if ( ( iPlayerTeam < FIRST_GAME_TEAM ) || ( nOverallWinningTeam != TEAM_UNASSIGNED && ( nOverallWinningTeam != iPlayerTeam ) ) )
 					continue;
 
 				int iRoundScore = 0, iTotalScore = 0;
@@ -15641,7 +16019,7 @@ void CTFGameRules::SendWinPanelInfo( bool bGameOver )
 
 				if (iStatType4 > TFSTAT_UNDEFINED)
 				{
-					if (iStat4 == TFSTAT_TOTAL)
+					if ( iStatType4 == TFSTAT_TOTAL )
 					{
 						iStat4 = CalcPlayerSupportScore(&pStats->statsAccumulated, HighestRoundScore.iPlayerIndex);
 					}
@@ -18258,6 +18636,30 @@ void CTFGameRules::HandleTeamShuffle( void )
 		if ( iNumHumansRed == 1 || iNumHumansBlue == 1 )
 			break;
 
+		// Series score adjustment to artificially inflate nDelta if there's a big objective gap
+		int nRedSeriesScore = GetGlobalTFTeam( TF_TEAM_RED ) ? GetGlobalTFTeam( TF_TEAM_RED )->GetScore() : 0;
+		int nBlueSeriesScore = GetGlobalTFTeam( TF_TEAM_BLUE ) ? GetGlobalTFTeam( TF_TEAM_BLUE )->GetScore() : 0;
+		
+		int nSeriesDelta = abs( nRedSeriesScore - nBlueSeriesScore );
+		if ( nSeriesDelta >= 2 )
+		{
+			double flBaseScore = MAX( nTeamScoreRed, nTeamScoreBlue );
+			double flPlayerDelta = fabs( nTeamScoreRed - nTeamScoreBlue );
+			double flEvenness = 1.0 - clamp( flPlayerDelta / MAX( 1.0, flBaseScore ), 0.0, 1.0 );
+			
+			double flFullAdjustment = ( nSeriesDelta - 1 ) * 1000.0;
+			double flActualAdjustment = flFullAdjustment * flEvenness;
+			
+			if ( nRedSeriesScore > nBlueSeriesScore )
+			{
+				nTeamScoreRed += flActualAdjustment;
+			}
+			else
+			{
+				nTeamScoreBlue += flActualAdjustment;
+			}
+		}
+
 		double nDelta = fabs( nTeamScoreRed - nTeamScoreBlue );
 		// If perfectly balanced or delta is very small, break early
 		if ( nDelta <= 100.0 )
@@ -18353,6 +18755,140 @@ void CTFGameRules::HandleTeamShuffle( void )
 		UTIL_ClientPrintAll( HUD_PRINTTALK, "#game_teamshuffle" );
 	}
 
+	// === Bot Difficulty Modulation ===
+	double nFinalTeamScoreRed = 0.0;
+	double nFinalTeamScoreBlue = 0.0;
+
+	extern ConVar tf_bot_difficulty;
+	int defaultDifficulty = clamp( tf_bot_difficulty.GetInt(), (int)CTFBot::EASY, (int)CTFBot::EXPERT );
+
+	FOR_EACH_VEC( vecRed, i )
+	{
+		if ( vecRed[i] )
+		{
+			if ( vecRed[i]->IsBot() )
+			{
+				CTFBot *pBot = ToTFBot( vecRed[i] );
+				if ( pBot )
+					pBot->SetDifficulty( (CTFBot::DifficultyType)defaultDifficulty );
+			}
+			nFinalTeamScoreRed += TFAutoBalance()->GetPlayerAutoBalanceScore( vecRed[i] );
+		}
+	}
+	FOR_EACH_VEC( vecBlue, i )
+	{
+		if ( vecBlue[i] )
+		{
+			if ( vecBlue[i]->IsBot() )
+			{
+				CTFBot *pBot = ToTFBot( vecBlue[i] );
+				if ( pBot )
+					pBot->SetDifficulty( (CTFBot::DifficultyType)defaultDifficulty );
+			}
+			nFinalTeamScoreBlue += TFAutoBalance()->GetPlayerAutoBalanceScore( vecBlue[i] );
+		}
+	}
+
+	// Apply series adjustment again to final scores
+	int nRedSeriesScoreFinal = GetGlobalTFTeam( TF_TEAM_RED ) ? GetGlobalTFTeam( TF_TEAM_RED )->GetScore() : 0;
+	int nBlueSeriesScoreFinal = GetGlobalTFTeam( TF_TEAM_BLUE ) ? GetGlobalTFTeam( TF_TEAM_BLUE )->GetScore() : 0;
+	int nSeriesDeltaFinal = abs( nRedSeriesScoreFinal - nBlueSeriesScoreFinal );
+	if ( nSeriesDeltaFinal >= 2 )
+	{
+		double flBaseScore = MAX( nFinalTeamScoreRed, nFinalTeamScoreBlue );
+		double flPlayerDelta = fabs( nFinalTeamScoreRed - nFinalTeamScoreBlue );
+		double flEvenness = 1.0 - clamp( flPlayerDelta / MAX( 1.0, flBaseScore ), 0.0, 1.0 );
+		
+		double flFullAdjustment = ( nSeriesDeltaFinal - 1 ) * 1000.0;
+		double flActualAdjustment = flFullAdjustment * flEvenness;
+		
+		if ( nRedSeriesScoreFinal > nBlueSeriesScoreFinal )
+		{
+			nFinalTeamScoreRed += flActualAdjustment;
+		}
+		else
+		{
+			nFinalTeamScoreBlue += flActualAdjustment;
+		}
+	}
+
+	double nFinalDelta = fabs( nFinalTeamScoreRed - nFinalTeamScoreBlue );
+	if ( nFinalDelta > 250.0 )
+	{
+		const double BOT_DIFFICULTY_SCORE_VALUE = 500.0;
+		int nTargetDifficultySwaps = (int)( nFinalDelta / BOT_DIFFICULTY_SCORE_VALUE );
+
+		if ( nTargetDifficultySwaps > 0 )
+		{
+			int nDominatingTeam = ( nFinalTeamScoreRed > nFinalTeamScoreBlue ) ? TF_TEAM_RED : TF_TEAM_BLUE;
+			CUtlVector< CTFPlayer* > &vecDominating = ( nDominatingTeam == TF_TEAM_RED ) ? vecRed : vecBlue;
+			CUtlVector< CTFPlayer* > &vecLosing = ( nDominatingTeam == TF_TEAM_RED ) ? vecBlue : vecRed;
+
+			for ( int i = 0; i < nTargetDifficultySwaps; i++ )
+			{
+				bool bMadeAdjustment = false;
+				
+				// Try to raise a losing team bot's difficulty (finding the highest difficulty bot first to create a carry curve)
+				int nHighestDiff = CTFBot::EASY - 1;
+				int nBestLosingIndex = -1;
+				FOR_EACH_VEC( vecLosing, j )
+				{
+					if ( vecLosing[j] && vecLosing[j]->IsBot() )
+					{
+						CTFBot *pBot = ToTFBot( vecLosing[j] );
+						if ( pBot && pBot->GetDifficulty() < CTFBot::EXPERT )
+						{
+							if ( pBot->GetDifficulty() > nHighestDiff )
+							{
+								nHighestDiff = pBot->GetDifficulty();
+								nBestLosingIndex = j;
+							}
+						}
+					}
+				}
+
+				if ( nBestLosingIndex != -1 )
+				{
+					CTFBot *pBot = ToTFBot( vecLosing[nBestLosingIndex] );
+					pBot->SetDifficulty( (CTFBot::DifficultyType)(pBot->GetDifficulty() + 1) );
+					bMadeAdjustment = true;
+				}
+				else
+				{
+					// Try to lower a dominating team bot's difficulty (finding the lowest difficulty bot first to create a weak link)
+					int nLowestDiff = CTFBot::EXPERT + 1;
+					int nBestDomIndex = -1;
+					FOR_EACH_VEC( vecDominating, k )
+					{
+						if ( vecDominating[k] && vecDominating[k]->IsBot() )
+						{
+							CTFBot *pBot = ToTFBot( vecDominating[k] );
+							if ( pBot && pBot->GetDifficulty() > CTFBot::EASY )
+							{
+								if ( pBot->GetDifficulty() < nLowestDiff )
+								{
+									nLowestDiff = pBot->GetDifficulty();
+									nBestDomIndex = k;
+								}
+							}
+						}
+					}
+					
+					if ( nBestDomIndex != -1 )
+					{
+						CTFBot *pBot = ToTFBot( vecDominating[nBestDomIndex] );
+						pBot->SetDifficulty( (CTFBot::DifficultyType)(pBot->GetDifficulty() - 1) );
+						bMadeAdjustment = true;
+					}
+				}
+
+				if ( !bMadeAdjustment )
+					break;
+			}
+		}
+	}
+	// === End Bot Difficulty Modulation ===
+
 	// scrambleteams_auto tracking
 	ResetTeamsRoundWinTracking();
 #endif
@@ -18393,30 +18929,79 @@ bool CTFGameRules::BAttemptMapVoteRollingMatch()
 //-----------------------------------------------------------------------------
 bool CTFGameRules::BIsManagedMatchEndImminent( void )
 {
-/*
 	if ( IsCompetitiveMode() )
 	{
+		bool bPotentiallyTheFinalRound = ( CheckWinLimit( false, 1 ) || CheckMaxRounds( false, 1 ) );
+		CTeamControlPointMaster *pMaster = g_hControlPointMasters.Count() ? g_hControlPointMasters[0] : NULL;
+		bool bPlayingMiniRounds = pMaster ? g_hControlPointMasters[0]->PlayingMiniRounds() : false;
+		if ( bPlayingMiniRounds && bPotentiallyTheFinalRound )
+		{
+			int nRoundsRemaining;
+			if ( pMaster->ShouldPlayAllControlPointRounds() )
+			{
+				nRoundsRemaining = pMaster->NumPlayableControlPointRounds();
+			}
+			else
+			{
+				int iWinningTeam = TEAM_UNASSIGNED;
+				if ( State_Get() == GR_STATE_TEAM_WIN || IsGameOver() )
+				{
+					iWinningTeam = m_iWinningTeam;
+				}
+				if ( iWinningTeam == TEAM_UNASSIGNED )
+				{
+					int nRoundsRemainingRed = pMaster->CalcNumRoundsRemaining( TF_TEAM_RED );
+					int nRoundsRemainingBlue = pMaster->CalcNumRoundsRemaining( TF_TEAM_BLUE );
+					if ( nRoundsRemainingRed < nRoundsRemainingBlue )
+					{
+						nRoundsRemaining = nRoundsRemainingRed;
+					}
+					else
+					{
+						nRoundsRemaining = nRoundsRemainingBlue;
+					}
+				}
+				else
+				{
+					nRoundsRemaining = pMaster->CalcNumRoundsRemaining( iWinningTeam );
+				}
+			}
+			bPotentiallyTheFinalRound = nRoundsRemaining == 0;
+		}
+		if ( !TFGameRules()->IsPlayingMultiSeriesIntermission() )
+		{
+			if ( ShowMatchSummary() )
+			{
+				return true;
+			}
+
+			if ( IsGameOver() )
+			{
+				return true;
+			}
+
+			if ( State_Get() == GR_STATE_TEAM_WIN )
+			{
+				if ( bPotentiallyTheFinalRound )
+				{
+					return true;
+				}
+			}
+		}
+
 		if ( State_Get() == GR_STATE_RND_RUNNING )
 		{
-			bool bPotentiallyTheFinalRound = ( CheckWinLimit( false, 1 ) || CheckMaxRounds( false, 1 ) );
 			if ( bPotentiallyTheFinalRound )
 			{
-				bool bPlayingMiniRounds = ( g_hControlPointMasters.Count() && g_hControlPointMasters[0] && g_hControlPointMasters[0]->PlayingMiniRounds() );
-
 				switch( m_nGameType )
 				{
 				case TF_GAMETYPE_ESCORT:
 				{
 					if ( HasMultipleTrains() )
 					{
-
-
 					}
 					else
 					{
-
-
-
 					}
 				}
 					break;
@@ -18428,7 +19013,7 @@ bool CTFGameRules::BIsManagedMatchEndImminent( void )
 					{
 						for ( int iTeam = TF_TEAM_RED; iTeam < TF_TEAM_COUNT; iTeam++ )
 						{
-							C_TFTeam *pTeam = GetGlobalTFTeam( iTeam );
+							CTFTeam *pTeam = GetGlobalTFTeam( iTeam );
 							if ( pTeam )
 							{
 								if ( ( tf_flag_caps_per_round.GetInt() - pTeam->GetFlagCaptures() ) <= 1 )
@@ -18450,7 +19035,7 @@ bool CTFGameRules::BIsManagedMatchEndImminent( void )
 				}
 			}
 		}
-	}*/
+	}
 
 	return false;
 }
@@ -18597,29 +19182,6 @@ void CTFGameRules::PowerupTeamImbalance( int nTeam )
 		
 		m_nPowerupKillsBlueTeam = 0;		// Reset both scores
 		m_nPowerupKillsRedTeam = 0;
-	}
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Restrict team human players can join
-//-----------------------------------------------------------------------------
-int CTFGameRules::GetAssignedHumanTeam( void )
-{
-	if ( FStrEq( "blue", mp_humans_must_join_team.GetString() ) )
-	{
-		return TF_TEAM_BLUE;
-	}
-	else if ( FStrEq( "red", mp_humans_must_join_team.GetString() ) )
-	{
-		return TF_TEAM_RED;
-	}
-	else if ( FStrEq( "spectator", mp_humans_must_join_team.GetString() ) )
-	{
-		return TEAM_SPECTATOR;
-	}
-	else
-	{
-		return TEAM_ANY;
 	}
 }
 
@@ -19126,11 +19688,7 @@ bool CTFGameRules::PlayerMayBlockPoint( CBasePlayer *pPlayer, int iPointIndex, c
 #endif
 
 	// Invuln players can block points
-#if defined(MCOMS_BALANCE_PACK)
-	if ( pTFPlayer->m_Shared.IsInvulnerable() || pTFPlayer->m_Shared.InCond( TF_COND_MEGAHEAL ) )
-#else
 	if ( pTFPlayer->m_Shared.IsInvulnerable() )
-#endif
 	{
 		if ( pszReason )
 		{
@@ -19760,12 +20318,7 @@ bool CTFGameRules::ShouldConfirmOnDisconnect()
 //-----------------------------------------------------------------------------
 bool CTFGameRules::ShouldShowPreRoundDoors() const
 {
-	if ( IsEmulatingMatch() )
-	{
-		return true;
-	}
-
-	const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( GetCurrentMatchGroup() );
+	const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( GetCurrentMatchGroupWithEmulation() );
 	if ( pMatchDesc )
 	{
 		return pMatchDesc->BUsesPreRoundDoors();
@@ -19937,7 +20490,7 @@ int CTFGameRules::GetTeamSize( int iTeam )
 bool CTFGameRules::ShouldBalanceTeams( void )
 {
 	// never autobalance the teams for managed matches using the old system
-	if ( GetMatchGroupDescription( GetCurrentMatchGroup() ) )
+	if ( GetMatchGroupDescription( GetCurrentMatchGroupWithEmulation() ) )
 		return false;
 
 	bool bDisableBalancing = false;
@@ -20389,7 +20942,18 @@ int CTFGameRules::GetTimeLeft( void )
 
 	float flMapChangeTime = m_flMapResetTime + flTimeLimit;
 
-	int iTime = (int)(flMapChangeTime - gpGlobals->curtime);
+	int iTime = ( int )( flMapChangeTime - gpGlobals->curtime );
+	
+	// if we're playing a match series, then freeze the time limit while we're in match start.
+	ETFMatchGroup eMatchGroup = TFGameRules()->GetCurrentMatchGroupWithEmulation();
+	if ( GetMatchGroupDescription( eMatchGroup ) && GetMatchGroupDescription( eMatchGroup )->BUsesMultiSeries() && !TFGameRules()->IsCommunityGameMode() )
+	{
+		if ( !IsMatchPlayingOut() && GetRoundRestartTime() > 0 )
+		{
+			iTime = flTimeLimit;
+		}
+	}
+
 	if ( iTime < 0 )
 	{
 		iTime = 0;
@@ -21624,15 +22188,15 @@ void CTrainingModeLogic::OnPlayerSpawned( CTFPlayer* pPlayer )
 	int iClass = pPlayer->GetPlayerClass()->GetClassIndex();
 	switch ( iClass )
 	{
-	case TF_CLASS_SCOUT:		m_outputOnPlayerSpawnAsScout.FireOutput( this, this ); break;
-	case TF_CLASS_SNIPER:		m_outputOnPlayerSpawnAsSniper.FireOutput( this, this ); break;
-	case TF_CLASS_SOLDIER:		m_outputOnPlayerSpawnAsSoldier.FireOutput( this, this ); break;
-	case TF_CLASS_DEMOMAN:		m_outputOnPlayerSpawnAsDemoman.FireOutput( this, this ); break;
-	case TF_CLASS_MEDIC:		m_outputOnPlayerSpawnAsMedic.FireOutput( this, this ); break;
-	case TF_CLASS_HEAVYWEAPONS:	m_outputOnPlayerSpawnAsHeavy.FireOutput( this, this ); break;
-	case TF_CLASS_PYRO:			m_outputOnPlayerSpawnAsPyro.FireOutput( this, this ); break;
-	case TF_CLASS_SPY:			m_outputOnPlayerSpawnAsSpy.FireOutput( this, this ); break;
-	case TF_CLASS_ENGINEER:		m_outputOnPlayerSpawnAsEngineer.FireOutput( this, this ); break;
+	case TF_CLASS_SCOUT:		m_outputOnPlayerSpawnAsScout.FireOutput( pPlayer, this ); break;
+	case TF_CLASS_SNIPER:		m_outputOnPlayerSpawnAsSniper.FireOutput( pPlayer, this ); break;
+	case TF_CLASS_SOLDIER:		m_outputOnPlayerSpawnAsSoldier.FireOutput( pPlayer, this ); break;
+	case TF_CLASS_DEMOMAN:		m_outputOnPlayerSpawnAsDemoman.FireOutput( pPlayer, this ); break;
+	case TF_CLASS_MEDIC:		m_outputOnPlayerSpawnAsMedic.FireOutput( pPlayer, this ); break;
+	case TF_CLASS_HEAVYWEAPONS:	m_outputOnPlayerSpawnAsHeavy.FireOutput( pPlayer, this ); break;
+	case TF_CLASS_PYRO:			m_outputOnPlayerSpawnAsPyro.FireOutput( pPlayer, this ); break;
+	case TF_CLASS_SPY:			m_outputOnPlayerSpawnAsSpy.FireOutput( pPlayer, this ); break;
+	case TF_CLASS_ENGINEER:		m_outputOnPlayerSpawnAsEngineer.FireOutput( pPlayer, this ); break;
 	}
 }
 
@@ -21655,11 +22219,11 @@ void CTrainingModeLogic::OnPlayerSwitchedWeapons( CTFPlayer *pPlayer )
 	}
 	switch ( pWeapon->GetTFWpnData().m_iWeaponType )
 	{
-	case TF_WPN_TYPE_PRIMARY:	m_outputOnPlayerSwappedToWeaponSlotPrimary.FireOutput( this, this ); break;
-	case TF_WPN_TYPE_SECONDARY:	m_outputOnPlayerSwappedToWeaponSlotSecondary.FireOutput( this, this ); break;
-	case TF_WPN_TYPE_MELEE:		m_outputOnPlayerSwappedToWeaponSlotMelee.FireOutput( this, this ); break;
-	case TF_WPN_TYPE_BUILDING:	m_outputOnPlayerSwappedToWeaponSlotBuilding.FireOutput( this, this ); break;
-	case TF_WPN_TYPE_PDA:		m_outputOnPlayerSwappedToWeaponSlotPDA.FireOutput( this, this ); break;
+	case TF_WPN_TYPE_PRIMARY:	m_outputOnPlayerSwappedToWeaponSlotPrimary.FireOutput( pPlayer, this ); break;
+	case TF_WPN_TYPE_SECONDARY:	m_outputOnPlayerSwappedToWeaponSlotSecondary.FireOutput( pPlayer, this ); break;
+	case TF_WPN_TYPE_MELEE:		m_outputOnPlayerSwappedToWeaponSlotMelee.FireOutput( pPlayer, this ); break;
+	case TF_WPN_TYPE_BUILDING:	m_outputOnPlayerSwappedToWeaponSlotBuilding.FireOutput( pPlayer, this ); break;
+	case TF_WPN_TYPE_PDA:		m_outputOnPlayerSwappedToWeaponSlotPDA.FireOutput( pPlayer, this ); break;
 	}
 }
 
@@ -21760,18 +22324,7 @@ void CTrainingModeLogic::InputShowTrainingObjective( inputdata_t &inputdata )
 	if ( !TFGameRules()->IsInTraining() )
 		return;
   
-	//First try to find the unicode string to send over.
-	wchar_t *strPtr = NULL;
-	strPtr = g_pVGuiLocalize ? g_pVGuiLocalize->Find( inputdata.value.String() ) : NULL;
-
-	if (NULL == strPtr)
-	{
-		V_strcpy_safe(m_objText, inputdata.value.String());
-	}
-	else
-	{
-		g_pVGuiLocalize->ConvertUnicodeToANSI(strPtr, m_objText, kMaxLengthObjectiveText);
-	}
+	V_strcpy_safe( m_objText, inputdata.value.String() );
 	
 	UpdateHUDObjective();
 }
@@ -21799,11 +22352,16 @@ void CTrainingModeLogic::InputEndTraining( inputdata_t &inputdata )
 
 	m_endTrainingText = inputdata.value.StringID();
 
-	CTFPlayer* pHumanPlayer = ToTFPlayer( UTIL_GetListenServerHost() );
-	    
-	if (NULL == pHumanPlayer) return;
-	
-	int iTeam = pHumanPlayer->GetTeamNumber();
+	int iTeam = TF_TEAM_BLUE;
+	for ( int i = 1; i <= gpGlobals->maxClients; i++ )
+	{
+		CTFPlayer *pPlayer = ToTFPlayer( UTIL_PlayerByIndex( i ) );
+		if ( pPlayer && !pPlayer->IsFakeClient() )
+		{
+			iTeam = pPlayer->GetTeamNumber();
+			break;
+		}
+	}
 	
 	bool force_map_reset = true;
 	CTeamplayRoundBasedRules *pGameRules = dynamic_cast<CTeamplayRoundBasedRules *>( GameRules() );
@@ -21825,12 +22383,14 @@ void CTrainingModeLogic::InputPlaySoundOnPlayer( inputdata_t &inputdata )
 {
 	if ( !TFGameRules()->IsInTraining() )
 		return;
-	CTFPlayer* pHumanPlayer = ToTFPlayer( UTIL_GetListenServerHost() );
-
-	if (NULL == pHumanPlayer) 
-		return;
-
-	pHumanPlayer->EmitSound( inputdata.value.String() );
+	for ( int i = 1; i <= gpGlobals->maxClients; i++ )
+	{
+		CTFPlayer *pPlayer = ToTFPlayer( UTIL_PlayerByIndex( i ) );
+		if ( pPlayer && !pPlayer->IsFakeClient() )
+		{
+			pPlayer->EmitSound( inputdata.value.String() );
+		}
+	}
 }
 
 void CTrainingModeLogic::InputWaitForTimerOrKeypress( inputdata_t &inputdata )
@@ -21849,49 +22409,51 @@ void CTrainingModeLogic::InputSetNextMap( inputdata_t &inputdata )
 
 void CTrainingModeLogic::InputForcePlayerSwapToWeapon( inputdata_t &inputdata )
 {
-	CTFPlayer* pHumanPlayer = ToTFPlayer( UTIL_GetListenServerHost() );
+	for ( int i = 1; i <= gpGlobals->maxClients; i++ )
+	{
+		CTFPlayer *pHumanPlayer = ToTFPlayer( UTIL_PlayerByIndex( i ) );
+		if ( !pHumanPlayer || pHumanPlayer->IsFakeClient() )
+			continue;
 
-	if (NULL == pHumanPlayer) 
-		return;
+		CBaseCombatWeapon *pWeapon = NULL;
 
-	CBaseCombatWeapon *pWeapon = NULL;
+		if ( FStrEq( inputdata.value.String(), "primary" ) )
+		{
+			pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_PRIMARY );
+		}
+		else if ( FStrEq( inputdata.value.String(), "secondary" ) )
+		{
+			pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_SECONDARY );
+		}
+		else if ( FStrEq( inputdata.value.String(), "melee" ) )
+		{
+			pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_MELEE );
+		}
+		else if ( FStrEq( inputdata.value.String(), "grenade" ) )
+		{
+			pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_GRENADE );
+		}
+		else if ( FStrEq( inputdata.value.String(), "building" ) )
+		{
+			pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_BUILDING );
+		}
+		else if ( FStrEq( inputdata.value.String(), "pda" ) )
+		{
+			pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_PDA );
+		}
+		else if ( FStrEq( inputdata.value.String(), "item1" ) )
+		{
+			pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_ITEM1 );
+		}
+		else if ( FStrEq( inputdata.value.String(), "item2" ) )
+		{
+			pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_ITEM2 );
+		}
 
-	if ( FStrEq( inputdata.value.String(), "primary" ) )
-	{
-		pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_PRIMARY );
-	}
-	else if ( FStrEq( inputdata.value.String(), "secondary" ) )
-	{
-		pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_SECONDARY );
-	}
-	else if ( FStrEq( inputdata.value.String(), "melee" ) )
-	{
-		pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_MELEE );
-	}
-	else if ( FStrEq( inputdata.value.String(), "grenade" ) )
-	{
-		pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_GRENADE );
-	}
-	else if ( FStrEq( inputdata.value.String(), "building" ) )
-	{
-		pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_BUILDING );
-	}
-	else if ( FStrEq( inputdata.value.String(), "pda" ) )
-	{
-		pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_PDA );
-	}
-	else if ( FStrEq( inputdata.value.String(), "item1" ) )
-	{
-		pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_ITEM1 );
-	}
-	else if ( FStrEq( inputdata.value.String(), "item2" ) )
-	{
-		pWeapon = pHumanPlayer->Weapon_GetSlot( TF_WPN_TYPE_ITEM2 );
-	}
-
-	if ( pWeapon )
-	{
-		pHumanPlayer->Weapon_Switch( pWeapon );
+		if ( pWeapon )
+		{
+			pHumanPlayer->Weapon_Switch( pWeapon );
+		}
 	}
 
 }
@@ -23692,7 +24254,7 @@ bool CBonusRoundLogic::InitBonusRound( void )
 	// Generate the item on the server for now
 	//CSteamID steamID;
 	//if ( !m_hBonusWinner.Get()->GetSteamID( &steamID ) )
-	const CSteamID *steamID = engine->GetGameServerSteamID();
+	CSteamID const *steamID = engine->GetGameServerSteamID();
 	if ( !steamID || !steamID->IsValid() )
 		return false;
 
@@ -23755,13 +24317,8 @@ void CTFGameRules::MatchSummaryTeleport()
 {
 	bool bUseMatchSummaryStage = false;
 
-	const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( GetCurrentMatchGroup() );
+	const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( GetCurrentMatchGroupWithEmulation() );
 	if ( pMatchDesc && pMatchDesc->BUseMatchSummaryStage() )
-	{
-		bUseMatchSummaryStage = true;
-	}
-
-	if ( IsEmulatingMatch() == 2 )
 	{
 		bUseMatchSummaryStage = true;
 	}
@@ -24585,7 +25142,7 @@ const char * CTFGameRules::GetNextMvMPopfile ( )
 void CTFGameRules::BalanceTeams( bool bRequireSwitcheesToBeDead )
 {
 	// are we playing a managed match via matchmaking?
-	if ( GetMatchGroupDescription( GetCurrentMatchGroup() ) )
+	if ( GetMatchGroupDescription( GetCurrentMatchGroupWithEmulation() ) )
 		return;
 		
 	if ( mp_autoteambalance.GetInt() == 2 )

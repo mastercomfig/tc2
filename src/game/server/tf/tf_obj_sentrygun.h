@@ -102,7 +102,7 @@ public:
 
 	virtual int		GetBaseHealth( void ) { return SENTRYGUN_MAX_HEALTH; }
 
-	void			SetShieldLevel( int nLevel, float flDuration ) { m_nShieldLevel = nLevel; m_flShieldFadeTime = gpGlobals->curtime + flDuration; }
+	void			SetShieldLevel( int nLevel, float flDuration );
 
 	virtual int		GetMaxUpgradeLevel( void ) const OVERRIDE;
 
@@ -196,6 +196,7 @@ private:
 	CNetworkVar( bool, m_bPlayerControlled );
 	CNetworkVar( uint32, m_nShieldLevel );
 	float m_flShieldFadeTime;
+	bool  m_bIsWranglered;
 
 	// PDQ Sentry
 	CNetworkVar( bool, m_bPDQSentry );
@@ -240,14 +241,17 @@ public:
 
 	virtual int GetProjectileType() const OVERRIDE { return TF_PROJECTILE_SENTRY_ROCKET; }
 
-#if defined(MCOMS_BALANCE_PACK_TEAMMATE_COLLIDE_SENTRY) && 0
-	virtual bool CanCollideWithTeammates() const OVERRIDE { return false; }
-#endif
+	virtual bool CanCollideWithTeammates() const OVERRIDE;
 
 	// Creation.
 	static CTFProjectile_SentryRocket *Create( const Vector &vecOrigin, const QAngle &vecAngles, CBaseEntity *pOwner = NULL, CBaseEntity *pScorer = NULL );	
 
 	virtual void Spawn();
+
+	void SetPlayerControlled( bool bPlayerControlled ) { m_bPlayerControlled = bPlayerControlled; }
+
+private:
+	bool m_bPlayerControlled;
 };
 
 #endif // TF_OBJ_SENTRYGUN_H

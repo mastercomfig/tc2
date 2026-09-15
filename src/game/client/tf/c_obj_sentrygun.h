@@ -79,7 +79,7 @@ public:
 
 	void DebugDamageParticles();
 
-	virtual const char* GetStatusName() const;
+	virtual const char* GetStatusName() const OVERRIDE;
 
 	virtual void	OnPreDataChanged( DataUpdateType_t updateType );
 	virtual void	OnDataChanged( DataUpdateType_t updateType );
@@ -134,6 +134,7 @@ private:
 
 	bool m_bPlayerControlled;
 	bool m_bOldPlayerControlled;
+	bool m_bOldShouldBeActive;
 	uint32 m_nShieldLevel;
 	uint32 m_nOldShieldLevel;
 	bool m_bOldCarried;

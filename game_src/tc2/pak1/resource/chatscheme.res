@@ -41,8 +41,7 @@ Scheme
 		Button.TextColor				"White"
 		Button.BgColor					"Blank"
 		Button.ArmedTextColor			"White"
-		Button.ArmedBgColor				"Blank"				[$WIN32]
-		Button.ArmedBgColor				"190 115 0 255"		[$X360]
+		Button.ArmedBgColor				"Blank"
 		Button.DepressedTextColor		"White"
 		Button.DepressedBgColor			"Blank"
 		Button.FocusBorderColor			"Black"
@@ -64,10 +63,8 @@ Scheme
 		Frame.TitleTextInsetX			16
 		Frame.ClientInsetX				8
 		Frame.ClientInsetY				6
-		Frame.BgColor					"160 160 160 128"	[$WIN32]
-		Frame.BgColor					"80 80 80 192"		[$X360]
-		Frame.OutOfFocusBgColor			"160 160 160 32"	[$WIN32]
-		Frame.OutOfFocusBgColor			"80 80 80 192"		[$X360]
+		Frame.BgColor					"160 160 160 128"
+		Frame.OutOfFocusBgColor			"160 160 160 32"
 		Frame.FocusTransitionEffectTime	"0.3"	// time it takes for a window to fade in/out on focus/out of focus
 		Frame.TransitionEffectTime		"0.3"	// time it takes for a window to fade in/out on open/close
 		Frame.AutoSnapRange				"0"
@@ -81,8 +78,8 @@ Scheme
 		FrameSystemButton.BgColor		"Blank"
 		FrameSystemButton.Icon			""
 		FrameSystemButton.DisabledIcon	""
-		FrameTitleBar.Font				"UiBold"		[$WIN32]
-		FrameTitleBar.Font				"DefaultLarge"	[$WIN32]
+		FrameTitleBar.Font				"UiBold"
+		FrameTitleBar.Font				"DefaultLarge"
 		FrameTitleBar.TextColor			"White"
 		FrameTitleBar.BgColor			"Blank"
 		FrameTitleBar.DisabledTextColor	"255 255 255 192"
@@ -180,13 +177,10 @@ Scheme
 		WizardSubPanel.BgColor		"Blank"
 
 		// scheme-specific colors
-		MainMenu.TextColor			"White"				[$WIN32]
-		MainMenu.TextColor			"200 200 200 255"	[$X360]
-		MainMenu.ArmedTextColor		"200 200 200 255"	[$WIN32]
-		MainMenu.ArmedTextColor		"White"				[$X360]
+		MainMenu.TextColor			"White"
+		MainMenu.ArmedTextColor		"200 200 200 255"
 		MainMenu.DepressedTextColor	"192 186 80 255"
-		MainMenu.MenuItemHeight		"16"	[$WIN32]
-		MainMenu.MenuItemHeight		"32"	[$X360]
+		MainMenu.MenuItemHeight		"16"
 		MainMenu.Inset				"32"
 		MainMenu.Backdrop			"0 0 0 156"
 
@@ -195,8 +189,7 @@ Scheme
 
 		NewGame.TextColor			"White"
 		NewGame.FillColor			"0 0 0 255"
-		NewGame.SelectionColor		"Orange"	[$WIN32]
-		NewGame.SelectionColor		"0 0 0 255"	[$X360]
+		NewGame.SelectionColor		"Orange"
 		NewGame.DisabledColor		"128 128 128 196"
 
 		TFColors.ChatTextYellow		"251 235 202 255"
@@ -360,7 +353,7 @@ Scheme
 			"isproportional" "only"
 			"1"
 			{
-				"name"		"SN Pro"
+				"name"		"Nunito"
 				"tall"		"15"
 				"weight"	"700"
 				"yres"		"480 599"
@@ -369,7 +362,7 @@ Scheme
 			}
 			"2"
 			{
-				"name"		"SN Pro"
+				"name"		"Nunito"
 				"tall"		"17"
 				"weight"	"700"
 				"yres"		"600 767"
@@ -378,7 +371,7 @@ Scheme
 			}
 			"3"
 			{
-				"name"		"SN Pro"
+				"name"		"Nunito"
 				"tall"		"18"
 				"weight"	"700"
 				"yres"		"768 1023"
@@ -387,8 +380,8 @@ Scheme
 			}
 			"4"
 			{
-				"name"		"SN Pro"
-				"tall"		"20"
+				"name"		"Nunito"
+				"tall"		"21"
 				"weight"	"700"
 				"yres"		"1024 1199"
 				"dropshadow"	"1"
@@ -396,7 +389,7 @@ Scheme
 			}
 			"5" // Misyl: Proportional
 			{
-				"name"		"SN Pro"
+				"name"		"Nunito"
 				"tall"		"10"
 				// Misyl: Looks bad when proportional
 				// Removing the weight here.
@@ -823,23 +816,23 @@ Scheme
 		"16"		"resource/linux_fonts/LiberationMono-Regular.ttf"
 		"17"
 		{
-			"font" "resource/snpro-medium.ttf"
-			"name" "SN Pro"
+			"font" "resource/nunito-medium.ttf"
+			"name" "Nunito"
 		}
 		"18"
 		{
-			"font" "resource/snpro-bold.ttf"
-			"name" "SN Pro"
+			"font" "resource/nunito-bold.ttf"
+			"name" "Nunito"
 		}
 		"19"
 		{
-			"font" "resource/snpro-bolditalic.ttf"
-			"name" "SN Pro"
+			"font" "resource/nunito-bolditalic.ttf"
+			"name" "Nunito"
 		}
 		"20"
 		{
-			"font" "resource/snpro-mediumitalic.ttf"
-			"name" "SN Pro"
+			"font" "resource/nunito-mediumitalic.ttf"
+			"name" "Nunito"
 		}
 	}
 }

@@ -2264,9 +2264,9 @@ void CBasePlayer::StopObserverMode()
 
 	m_iObserverMode.Set( OBS_MODE_NONE );
 
-	ShowViewPortPanel( "specmenu", false );
-	ShowViewPortPanel( "specgui", false );
-	ShowViewPortPanel( "overview", false );
+	ShowViewPortPanel( PANEL_SPECMENU, false );
+	ShowViewPortPanel( PANEL_SPECGUI, false );
+	ShowViewPortPanel( PANEL_OVERVIEW, false );
 }
 
 bool CBasePlayer::StartObserverMode(int mode)
@@ -2299,7 +2299,7 @@ bool CBasePlayer::StartObserverMode(int mode)
 
 	if ( gpGlobals->eLoadType != MapLoad_Background )
 	{
-		ShowViewPortPanel( "specgui" , ModeWantsSpectatorGUI(mode) );
+		ShowViewPortPanel( PANEL_SPECGUI, ModeWantsSpectatorGUI(mode) );
 	}
 	
 	// Setup flags
@@ -8686,7 +8686,14 @@ int CBasePlayer::GetFOV( void )
 	}
 	else
 	{
-		fFOV = SimpleSplineRemapValClamped( deltaTime, 0.0f, 1.0f, m_iFOVStart, fFOV );
+		// Lerp FOV in tangent space
+		float flStartFov = Max( 0.001f, (float)m_iFOVStart );
+		float flEndFov = Max( 0.001f, (float)fFOV );
+		float flSplineFract = SimpleSplineRemapValClamped( deltaTime, 0.0f, 1.0f, 0.0f, 1.0f );
+		float flStartTan = tanf( DEG2RAD( flStartFov * 0.5f ) );
+		float flEndTan = tanf( DEG2RAD( flEndFov * 0.5f ) );
+		float flLerpedTan = flStartTan + flSplineFract * ( flEndTan - flStartTan );
+		fFOV = (int) ( RAD2DEG( atanf( flLerpedTan ) ) * 2.0f );
 	}
 
 	return fFOV;
@@ -8734,9 +8741,12 @@ float CBasePlayer::GetFOVDistanceAdjustFactorForNetworking()
 	if ( localFOV == defaultFOV || defaultFOV < 0.001f )
 		return 1.0f;
 
-	// If FOV is lower, then we're "zoomed" in and this will give a factor < 1 so apparent LOD distances can be
-	//  shorted accordingly
-	return localFOV / defaultFOV;
+	// Scale FOV in tangent space to match physical magnification
+	float flLocalTan = tanf( DEG2RAD( Max( 0.001f, localFOV ) * 0.5f ) );
+	float flDefaultTan = tanf( DEG2RAD( Max( 0.001f, defaultFOV ) * 0.5f ) );
+	if ( flDefaultTan < 0.001f )
+		return 1.0f;
+	return flLocalTan / flDefaultTan;
 }
 
 
@@ -8791,17 +8801,16 @@ const QAngle& CBasePlayer::GetPunchAngle()
 
 const QAngle& CBasePlayer::Weapon_PunchAngle()
 {
-	QAngle vecCurPunch = GetPunchAngle();
-
 	if ( !IsInPostThink() || m_flInterpolationTime >= 1.0f )
 	{
-		return vecCurPunch;
+		return GetPunchAngle();
 	}
 
 	static QAngle vecReturnPunch;
-	vecReturnPunch.x = m_Local.m_vecPreTickPunchAngle.x + AngleDiff( vecCurPunch.x, m_Local.m_vecPreTickPunchAngle.x ) * m_flInterpolationTime;
-	vecReturnPunch.y = m_Local.m_vecPreTickPunchAngle.y + AngleDiff( vecCurPunch.y, m_Local.m_vecPreTickPunchAngle.y ) * m_flInterpolationTime;
-	vecReturnPunch.z = m_Local.m_vecPreTickPunchAngle.z + AngleDiff( vecCurPunch.z, m_Local.m_vecPreTickPunchAngle.z ) * m_flInterpolationTime;
+	QAngle current = GetPunchAngle();
+	vecReturnPunch.x = m_Local.m_vecPreTickPunchAngle.x + AngleDiff( current.x, m_Local.m_vecPreTickPunchAngle.x ) * m_flInterpolationTime;
+	vecReturnPunch.y = m_Local.m_vecPreTickPunchAngle.y + AngleDiff( current.y, m_Local.m_vecPreTickPunchAngle.y ) * m_flInterpolationTime;
+	vecReturnPunch.z = m_Local.m_vecPreTickPunchAngle.z + AngleDiff( current.z, m_Local.m_vecPreTickPunchAngle.z ) * m_flInterpolationTime;
 	return vecReturnPunch;
 }
 

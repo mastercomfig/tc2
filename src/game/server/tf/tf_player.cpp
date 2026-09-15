@@ -1,6 +1,6 @@
 //========= Copyright Valve Corporation, All rights reserved. ============//
 //
-// Purpose:		Player for HL1.
+// Purpose:		Player for TF.
 //
 // $NoKeywords: $
 //=============================================================================
@@ -78,6 +78,7 @@
 #include "tf_gcmessages.h"
 #include "tf_obj_sentrygun.h"
 #include "tf_weapon_shovel.h"
+#include "tf_weapon_fireaxe.h"
 #include "bot/tf_bot.h"
 #include "bot/tf_bot_manager.h"
 #include "NextBotUtil.h"
@@ -1116,6 +1117,7 @@ CTFPlayer::CTFPlayer()
 
 	m_bHudClassAutoKill = false;
 	m_bMedigunAutoHeal = false;
+	m_bLegacyChargeSteering = false;
 
 	m_vecLastDeathPosition = Vector( FLT_MAX, FLT_MAX, FLT_MAX );
 
@@ -1852,13 +1854,15 @@ void CTFPlayer::TFPlayerThink()
 		}
 	}
 
-#if defined(MCOMS_BALANCE_PACK)
-	// maintain soda popper hype buff mark for death
-	if ( m_Shared.IsHypeBuffed() )
+	static ConVarRef tf_beta_sodapopper( "tf_beta_sodapopper" );
+	if ( TFGameRules()->IsBetaActive() && tf_beta_sodapopper.GetBool() )
 	{
-		m_Shared.AddCond(TF_COND_MARKEDFORDEATH_SILENT, 2.0f);
+		// maintain soda popper hype buff mark for death
+		if ( m_Shared.IsHypeBuffed() )
+		{
+			m_Shared.AddCond(TF_COND_MARKEDFORDEATH_SILENT, 2.0f);
+		}
 	}
-#endif
 
 	// You can't touch a hooked target, so transmit plague when you get as close as you can
 	if ( GetGrapplingHookTarget() && GetGrapplingHookTarget()->IsPlayer() && m_Shared.GetCarryingRuneType() == RUNE_PLAGUE )
@@ -2288,6 +2292,13 @@ void CTFPlayer::PostSpawnThink( void )
 		}
 	}
 
+}
+
+//-----------------------------------------------------------------------------
+// Purpose:
+//-----------------------------------------------------------------------------
+void CTFPlayer::PostInventoryApplicationThink( void )
+{
 	// this used to be in PostInventoryApplication, but that would happen too early for the client to catch up.
 	// so, now it's here.
 	if ( GetTeamNumber() >= FIRST_GAME_TEAM )
@@ -2338,6 +2349,12 @@ int CTFPlayer::CheckStrandedSpawn(void)
 
 	// not coaching
 	if ( IsCoaching() )
+	{
+		return STRANDED_SPAWN_DETACHED;
+	}
+
+	// can't be a loser
+	if ( m_Shared.IsLoser() )
 	{
 		return STRANDED_SPAWN_DETACHED;
 	}
@@ -3128,6 +3145,8 @@ void CTFPlayer::PrecacheMvM()
 	PrecacheModel( "models/items/currencypack_large.mdl" );
 
 	PrecacheModel( "models/bots/tw2/boss_bot/twcarrier_addon.mdl" );
+    
+	PrecacheModel( "models/player/gibs/gibs_bolt.mdl" );
 
 	PrecacheParticleSystem( "bot_impact_light" );
 	PrecacheParticleSystem( "bot_impact_heavy" );
@@ -4030,7 +4049,8 @@ void CTFPlayer::Spawn()
 	// Check the make sure we have our inventory each time we spawn
 	UpdateInventory( false );
 
-#ifndef NO_STEAM
+	// TODO(mcoms): do we need this?
+#if !defined( NO_STEAM ) && !defined( SOURCESDK )
 	if( m_Shared.IsLoadoutUnavailable() )
 	{
 		VerifySOCache();
@@ -4842,6 +4862,32 @@ bool CTFPlayer::ItemsMatch( TFPlayerClassData_t *pData, CEconItemView *pCurWeapo
 {
 	if ( !pNewWeaponItem || !pNewWeaponItem->IsValid() )
 		return false;
+
+	if ( !pCurWeaponItem || !pCurWeaponItem->IsValid() )
+		return false;
+
+	if ( IsBot() && pWpnEntity && pWpnEntity->m_hBotOwner == this )
+	{
+		int iClass = GetPlayerClass()->GetClassIndex();
+		if ( iClass > TF_CLASS_UNDEFINED && iClass < TF_CLASS_COUNT_ALL )
+		{
+			if ( pCurWeaponItem->GetStaticData() && pNewWeaponItem->GetStaticData() )
+			{
+				int iCurSlot = pCurWeaponItem->GetStaticData()->GetLoadoutSlot( iClass );
+				int iNewSlot = pNewWeaponItem->GetStaticData()->GetLoadoutSlot( iClass );
+				if ( iCurSlot == iNewSlot )
+				{
+					return true;
+				}
+
+				if ( ( IsMiscSlot( iCurSlot ) && IsMiscSlot( iNewSlot ) ) ||
+					 ( IsTauntSlot( iCurSlot ) && IsTauntSlot( iNewSlot ) ) )
+				{
+					return true;
+				}
+			}
+		}
+	}
 
 	// If we already have a weapon in this slot but is not the same type, nuke it (changed classes)
 	// We don't need to do this for non-base items because they've already been verified above.
@@ -5769,7 +5815,7 @@ void CTFPlayer::ValidateWearables( TFPlayerClassData_t *pData )
 			if (iLoadoutSlot >= 0 )
 			{
 				CEconItemView *pItem = TFInventoryManager()->GetItemInLoadoutForClass( GetPlayerClass()->GetClassIndex(), iLoadoutSlot, &steamIDForPlayer );
-				itemMatch |= ItemsMatch( pData, pWeapon->GetAttributeContainer()->GetItem(), pItem );
+				itemMatch |= ItemsMatch( pData, pWeapon->GetAttributeContainer()->GetItem(), pItem, pWeapon );
 			}
 		}
 		else
@@ -5794,6 +5840,18 @@ void CTFPlayer::ValidateWearables( TFPlayerClassData_t *pData )
 							itemMatch |= ItemsMatch( pData, pWearable->GetAttributeContainer()->GetItem(), pItem );
 						}
 					}
+				}
+			}
+		}
+
+		if ( IsBot() && pWearable->m_hBotOwner == this )
+		{
+			int iClass = GetPlayerClass()->GetClassIndex();
+			if ( iClass > TF_CLASS_UNDEFINED && iClass < TF_CLASS_COUNT_ALL )
+			{
+				if ( pWearable->GetAttributeContainer()->GetItem()->GetStaticData()->GetLoadoutSlot( iClass ) >= 0 )
+				{
+					itemMatch = true;
 				}
 			}
 		}
@@ -5850,6 +5908,8 @@ void CTFPlayer::PostInventoryApplication( void )
 	m_iPlayerSkinOverride = iPlayerSkinOverride;
 
 	m_Inventory.ClearClassLoadoutChangeTracking();
+
+	SetContextThink( &CTFPlayer::PostInventoryApplicationThink, gpGlobals->curtime + 0.1f, "PostInventoryApplicationThink" );
 }
 
 //-----------------------------------------------------------------------------
@@ -6975,7 +7035,7 @@ void CTFPlayer::HandleCommand_JoinTeam( const char *pTeamName )
 
 	if ( GetTeamNumber() == TF_TEAM_RED || GetTeamNumber() == TF_TEAM_BLUE )
 	{
-		const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroup() );
+		const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroupWithEmulation() );
 		if ( pMatchDesc && !pMatchDesc->BAllowTeamChange() )
 		{
 			ClientPrint( this, HUD_PRINTCENTER, "#TF_Ladder_NoTeamChange" );
@@ -8936,7 +8996,7 @@ bool CTFPlayer::ClientCommand( const CCommand &args )
 	{
 		if ( ShouldRunRateLimitedCommand( args ) )
 		{
-			const IMatchGroupDescription *pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroup() );
+			const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroupWithEmulation() );
 			if ( !pMatchDesc || pMatchDesc->BAllowTeamChange() )
 			{
 				bool bPreventCustomGameModeChange = ( IsCustomGameMode() && ( GetTeamNumber() >= FIRST_GAME_TEAM ) );
@@ -9487,6 +9547,15 @@ int CTFPlayer::TakeHealth( float flHealth, int bitsDamageType )
 		flHealth *= flHealingBonus;
 	}
 
+	if ( TFGameRules() && TFGameRules()->IsBetaActive() && m_Shared.InCond( TF_COND_MEGAHEAL ) )
+	{
+		// Medigun and Dispenser healing are already doubled in conditions think
+		if ( !( bitsDamageType & DMG_IGNORE_DEBUFFS ) )
+		{
+			flHealth *= 2.0f;
+		}
+	}
+
 	// Medigun healing and player/class regen use an accumulator, so they've already factored in debuffs.
 // 	if ( m_Shared.InCond( TF_COND_HEALING_DEBUFF ) && !( bitsDamageType & DMG_IGNORE_DEBUFFS ) )
 // 	{
@@ -9505,6 +9574,38 @@ int CTFPlayer::TakeHealth( float flHealth, int bitsDamageType )
 	{
 		float flHealthToAdd = flHealth;
 		float flMaxHealth = GetMaxHealth();
+		
+		if ( TFGameRules() && TFGameRules()->IsBetaActive() && m_Shared.InCond( TF_COND_MEGAHEAL ) )
+		{
+			float flOverhealBonus = 1.0f;
+			for ( int i = 0; i < m_Shared.m_aHealers.Count(); i++ )
+			{
+				if ( m_Shared.m_aHealers[i].flOverhealBonus > flOverhealBonus )
+				{
+					flOverhealBonus = m_Shared.m_aHealers[i].flOverhealBonus;
+				}
+			}
+
+			if ( flOverhealBonus <= 1.0f )
+			{
+				flOverhealBonus = 1.25f;
+			}
+
+			float flOverhealActiveMod = 1.f;
+			CTFWeaponBase *pActiveWeapon = GetActiveTFWeapon();
+			if ( pActiveWeapon )
+			{
+				CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( pActiveWeapon, flOverhealActiveMod, mult_patient_overheal_penalty_active );
+			}
+			
+			float flBonus = 1.f + ( flOverhealBonus - 1.f ) * flOverhealActiveMod;
+			float flBonusMaxHealth = GetMaxHealthForBuffing() * flBonus;
+			
+			if ( flBonusMaxHealth > flMaxHealth )
+			{
+				flMaxHealth = flBonusMaxHealth;
+			}
+		}
 		
 		// don't want to add more than we're allowed to have
 		if ( flHealthToAdd > flMaxHealth - m_iHealth )
@@ -9849,6 +9950,7 @@ void HandleRageGain( CTFPlayer *pPlayer, CBaseEntity *pVictim, unsigned int iReq
 
 // we want to ship this...do not remove
 ConVar tf_debug_damage( "tf_debug_damage", "0", FCVAR_CHEAT );
+ConVar tf_burn_damage_link_radius( "tf_burn_damage_link_radius", "512", FCVAR_NONE, "Radius limit for the burn damage link attribute" );
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -10185,7 +10287,15 @@ int CTFPlayer::OnTakeDamage( const CTakeDamageInfo &inputInfo )
 				pRandomInternalOrgan->KeyValue( "origin", buf );
 				Q_snprintf( buf, sizeof( buf ), "%.10f %.10f %.10f", GetAbsAngles().x, GetAbsAngles().y, GetAbsAngles().z );
 				pRandomInternalOrgan->KeyValue( "angles", buf );
-				pRandomInternalOrgan->KeyValue( "model", "models/player/gibs/random_organ.mdl" );
+				if ( TFGameRules()->IsMannVsMachineMode() && GetTeamNumber() == TF_TEAM_PVE_INVADERS && BloodColor() == DONT_BLEED && TFObjectiveResource()->GetMvMEventPopfileType() != MVM_EVENT_POPFILE_HALLOWEEN )
+				{
+					//robots don't have spleens....
+					pRandomInternalOrgan->KeyValue( "model", "models/player/gibs/gibs_bolt.mdl" );
+				}
+				else
+				{
+					pRandomInternalOrgan->KeyValue( "model", "models/player/gibs/random_organ.mdl" );
+				}
 				pRandomInternalOrgan->KeyValue( "fademindist", "-1" );
 				pRandomInternalOrgan->KeyValue( "fademaxdist", "0" );
 				pRandomInternalOrgan->KeyValue( "fadescale", "1" );
@@ -10523,7 +10633,34 @@ int CTFPlayer::OnTakeDamage( const CTakeDamageInfo &inputInfo )
 			{
 				// Am I healing someone or being healed?
 				CUtlVector<CTFPlayer*> pTempPlayerQueue;
-				AddConnectedPlayers( pTempPlayerQueue, this );
+				if ( TFGameRules() && TFGameRules()->IsBetaActive() )
+				{
+					if ( pTFAttacker && m_Shared.InCond( TF_COND_BURNING ) && m_Shared.GetConditionProvider( TF_COND_BURNING ) == pTFAttacker )
+					{
+						CUtlVector<CTFPlayer*> playerVector;
+						CollectPlayers( &playerVector, TEAM_ANY, COLLECT_ONLY_LIVING_PLAYERS );
+						float flMaxDist = tf_burn_damage_link_radius.GetFloat();
+						float flMaxDistSqr = flMaxDist * flMaxDist;
+						for ( int i = 0; i < playerVector.Count(); i++ )
+						{
+							CTFPlayer *pTFPlayer = playerVector[i];
+							if ( pTFPlayer && pTFPlayer != this )
+							{
+								if ( pTFPlayer->m_Shared.InCond( TF_COND_BURNING ) && pTFPlayer->m_Shared.GetConditionProvider( TF_COND_BURNING ) == pTFAttacker )
+								{
+									if ( pTFPlayer->GetAbsOrigin().DistToSqr( GetAbsOrigin() ) <= flMaxDistSqr )
+									{
+										pTempPlayerQueue.AddToTail( pTFPlayer );
+									}
+								}
+							}
+						}
+					}
+				}
+				else
+				{
+					AddConnectedPlayers( pTempPlayerQueue, this );
+				}
 
 				gs_pRecursivePlayerCheck = this;
 				for ( int iCount = 0 ; iCount < pTempPlayerQueue.Count() ; iCount++ )
@@ -10841,7 +10978,7 @@ int CTFPlayer::OnTakeDamage( const CTakeDamageInfo &inputInfo )
 		}
 	}
 
-	if ( pWeapon && ( ( pWeapon->GetWeaponID() == TF_WEAPON_BAT_FISH ) || ( pWeapon->GetWeaponID() == TF_WEAPON_SLAP ) ) )
+	if ( pWeapon && ( ( pWeapon->GetWeaponID() == TF_WEAPON_BAT_FISH ) || ( pWeapon->GetWeaponID() == TF_WEAPON_SLAP ) ) && ( info.GetDamageType() & DMG_MELEE ) )
 	{
 		bool bDisguised = m_Shared.InCond( TF_COND_DISGUISED ) && pTFAttacker && ( m_Shared.GetDisguiseTeam() == pTFAttacker->GetTeamNumber() );
 		bool bFish = ( pWeapon->GetWeaponID() == TF_WEAPON_BAT_FISH );
@@ -11165,6 +11302,20 @@ void CTFPlayer::OnDealtDamage( CBaseCombatCharacter *pVictim, const CTakeDamageI
 		flDamageToFullAttr *= flMeterChargeRateMod;
 		
 		m_Shared.SetItemChargeMeter( eLoadoutPosition, m_Shared.GetItemChargeMeter( eLoadoutPosition ) + ( flDamage / flDamageToFullAttr ) * 100.f );
+	}
+
+	// Charge Powerjack battery on damage
+	if ( TFGameRules()->IsBetaActive() )
+	{
+		CTFWeaponBase* pWpn = Weapon_OwnsThisID( TF_WEAPON_FIREAXE );
+		if ( pWpn )
+		{
+			CTFFireAxe* pFireaxe = dynamic_cast<CTFFireAxe*>( pWpn );
+			if ( pFireaxe && pFireaxe->IsPowerjack() )
+			{
+				pFireaxe->AddBatteryCharge( flDamage * 0.5f ); // 200 damage = 100% charge
+			}
+		}
 	}
 }
 
@@ -11738,18 +11889,20 @@ int CTFPlayer::OnTakeDamage_Alive( const CTakeDamageInfo &info )
 			CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( pAttribWeapon, flBleedingTime, bleeding_duration );
 		}
 
-#if defined(MCOMS_BALANCE_PACK)
-		// sniper head trauma
-		if ( IsHeadshot( info.GetDamageCustom() ) && pTFAttackerWeapon && WeaponID_IsSniperRifle( pTFAttackerWeapon->GetWeaponID() ) )
+		static ConVarRef tf_beta_head_trauma( "tf_beta_head_trauma" );
+		if ( TFGameRules()->IsBetaActive() && tf_beta_head_trauma.GetBool() )
 		{
-			const float fHeadshotBleedTime = 2.0f;
-			m_Shared.MakeBleed( pTFAttacker, pTFAttackerWeapon, fHeadshotBleedTime, TF_BLEEDING_DMG * 2 );
+			// sniper head trauma
+			if ( IsHeadshot( info.GetDamageCustom() ) && pTFAttackerWeapon && WeaponID_IsSniperRifle( pTFAttackerWeapon->GetWeaponID() ) )
+			{
+				const float fHeadshotBleedTime = 2.0f;
+				m_Shared.MakeBleed( pTFAttacker, pTFAttackerWeapon, fHeadshotBleedTime, TF_BLEEDING_DMG * 2 );
+			}
 		}
-#endif
 
 		// Take damage - round to the nearest integer.
 		int iOldHealth = m_iHealth;
-		m_iHealth -= ( realDamage + 0.5f );
+		m_iHealth -= Ceil2Int( realDamage );
 
 		if ( IsHeadshot( info.GetDamageCustom() ) && (m_iHealth <= 0) && (iOldHealth != 1) )
 		{
@@ -11829,17 +11982,19 @@ int CTFPlayer::OnTakeDamage_Alive( const CTakeDamageInfo &info )
 		m_Shared.MakeBleed( pTFAttacker, pTFAttackerWeapon, flBleedingTime );
 	}
 
-#if defined(MCOMS_BALANCE_PACK) && 0
-	if ( pTFAttacker && !( info.GetDamageType() & DMG_BLAST ) )
+	static ConVarRef tf_beta_diamondback( "tf_beta_diamondback" );
+	if ( TFGameRules()->IsBetaActive() && tf_beta_diamondback.GetBool())
 	{
-		int iSapperCrits = 0;
-		CALL_ATTRIB_HOOK_INT_ON_OTHER( pTFAttackerWeapon, iSapperCrits, sapper_kills_collect_crits );
-		if (iSapperCrits != 0)
+		if ( pTFAttacker && !( info.GetDamageType() & DMG_BLAST ) )
 		{
-			m_Shared.AddStuckJet( pTFAttacker, pTFAttackerWeapon, pTFAttacker->m_Shared.GetRevengeCrits() + 2 );
+			int iSapperCrits = 0;
+			CALL_ATTRIB_HOOK_INT_ON_OTHER( pTFAttackerWeapon, iSapperCrits, sapper_kills_collect_crits );
+			if ( iSapperCrits != 0 )
+			{
+				m_Shared.AddStuckJet( pTFAttacker, pTFAttackerWeapon, pTFAttacker->m_Shared.GetRevengeCrits() + 2 );
+			}
 		}
 	}
-#endif
 
 	// Don't recieve reflected damage if you are carrying Reflect (prevents a loop in a game with two Reflect players)
 	if ( ( info.GetDamageType() & TF_DMG_CUSTOM_RUNE_REFLECT ) && m_Shared.GetCarryingRuneType() == RUNE_REFLECT )
@@ -11906,7 +12061,7 @@ int CTFPlayer::OnTakeDamage_Alive( const CTakeDamageInfo &info )
 			{
 				int iExplosiveShot = 0;
 				CALL_ATTRIB_HOOK_INT_ON_OTHER( pTFAttacker, iExplosiveShot, explosive_sniper_shot );
-				if ( iExplosiveShot )
+				if ( iExplosiveShot && !m_Shared.IsInvulnerable() )
 				{
 					pSniper->ExplosiveHeadShot( pTFAttacker, this );
 				}
@@ -11952,8 +12107,8 @@ int CTFPlayer::OnTakeDamage_Alive( const CTakeDamageInfo &info )
 			event->SetInt( "custom", info.GetDamageCustom() );
 			event->SetBool( "bullet", (info.GetDamageType() & (DMG_BULLET | DMG_BUCKSHOT) ) != 0 );
 			event->SetBool( "showdisguisedcrit", m_bShowDisguisedCrit );
-			event->SetBool( "crit", (info.GetDamageType() & DMG_CRITICAL) != 0 );
-			event->SetBool( "minicrit", m_bMiniCrit );
+			event->SetBool( "crit", info.GetCritType() == CTakeDamageInfo::CRIT_FULL );
+			event->SetBool( "minicrit", info.GetCritType() == CTakeDamageInfo::CRIT_MINI );
 			event->SetBool( "allseecrit", m_bAllSeeCrit );
 			Assert( (int)m_eBonusAttackEffect < 256 );
 			event->SetInt( "bonuseffect", (int)m_eBonusAttackEffect );
@@ -12768,8 +12923,21 @@ void CTFPlayer::OnKilledOther_Effects( CBaseEntity *pVictim, const CTakeDamageIn
 	if ( iHealOnKill != 0 )
 	{
 		int iHealthToAdd = MIN( iHealOnKill, m_Shared.GetMaxBuffedHealth() - m_iHealth );
-		TakeHealth( iHealthToAdd, DMG_GENERIC );
-		//m_iHealth += iHealthToAdd;
+		if ( TFGameRules()->IsBetaActive() )
+		{
+			m_iHealth += iHealthToAdd;
+
+			if ( IsPlayerClass( TF_CLASS_PYRO ) )
+			{
+				// Give 25% max primary and secondary ammo on kill in beta mode
+				GiveAmmo( GetMaxAmmo( TF_AMMO_PRIMARY ) * 0.25f, TF_AMMO_PRIMARY, false );
+				GiveAmmo( GetMaxAmmo( TF_AMMO_SECONDARY ) * 0.25f, TF_AMMO_SECONDARY, false );
+			}
+		}
+		else
+		{
+			TakeHealth( iHealthToAdd, DMG_GENERIC );
+		}
 
 		IGameEvent *event = gameeventmanager->CreateEvent( "player_healonhit" );
 		if ( event )
@@ -15312,7 +15480,7 @@ void CTFPlayer::StateThinkDYING( void )
 				{
 					SetObserverMode( OBS_MODE_CHASE );
 				}
-				ShowViewPortPanel( "specgui" , ModeWantsSpectatorGUI(OBS_MODE_CHASE) );
+				ShowViewPortPanel( PANEL_SPECGUI, ModeWantsSpectatorGUI( OBS_MODE_CHASE ) );
 			}
 		}
 		else if ( bStrictMode )
@@ -15658,152 +15826,120 @@ int CTFPlayer::GetMaxHealthForBuffing()
 	}
 
 	// We're draining or restoring health for a special-case attribute here.
-	// This code is very fragile, and can break many things when changed.
 	{
 		int nOriginalMaxHealth = iMax;
 		float flMaxHealthDrainRate = 0.f;
 		CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( pWeapon, flMaxHealthDrainRate, mod_maxhealth_drain_rate );
 
-		// Drain maxhealth while the right weapon is deployed
-		if ( flMaxHealthDrainRate > 0.f )
-		{
-			int nActivationPenalty = 0;
-			
-			// Previously refilling?
-			if ( m_bMaxHealthRefilling )
-			{
-				// Deploy penalty
-				nActivationPenalty = tf_maxhealth_drain_deploy_cost.GetInt();
-				m_bMaxHealthRefilling = false;
+		const int nFloor = tf_maxhealth_drain_hp_min.GetInt();
 
-				if ( m_dMaxHealthDrainAccumulator < 0.f )
+		if ( flMaxHealthDrainRate == 0.f && m_nMaxHealthDrainBucket > 0 )
+		{
+			float flRestoreRate = 0.f;
+			CALL_ATTRIB_HOOK_FLOAT( flRestoreRate, mod_maxhealth_drain_rate );
+			if ( flRestoreRate == 0.f )
+			{
+				int nOldMaxHealth = Max( nOriginalMaxHealth - m_nMaxHealthDrainBucket, nFloor );
+				ResetMaxHealthDrain();
+				int nNewMaxHealth = nOriginalMaxHealth;
+				if ( nNewMaxHealth != nOldMaxHealth )
 				{
-					m_dMaxHealthDrainAccumulator = fabs( m_dMaxHealthDrainAccumulator );
+					int nOldHealth = GetHealth();
+					int nBaseHealthOld = Min( nOldHealth, nOldMaxHealth );
+					int nOverhealOld = Max( 0, nOldHealth - nOldMaxHealth );
+
+					int nBaseHealthNew = RoundFloatToInt( (float)nBaseHealthOld * (float)nNewMaxHealth / (float)Max( nOldMaxHealth, 1 ) );
+					int nNewHealth = nBaseHealthNew + nOverhealOld;
+
+					int nHealthMaxOverheal = nOriginalMaxHealth * m_Shared.GetMaxOverhealMultiplier();
+					int nHealthMaxAttribute = nOriginalMaxHealth;
+					CALL_ATTRIB_HOOK_INT( nHealthMaxAttribute, add_maxhealth_nonbuffed );
+					int nHealthMax = Max( nHealthMaxOverheal, nHealthMaxAttribute );
+					nNewHealth = Min( nNewHealth, nHealthMax );
+					nNewHealth = Max( nNewHealth, 1 );
+
+					SetHealth( nNewHealth );
 				}
-				if ( m_dMaxHealthDrainHealthAccumulator < 0.f )
-				{
-					m_dMaxHealthDrainHealthAccumulator = fabs( m_dMaxHealthDrainHealthAccumulator );
-				}
+				return iMax;
 			}
-			
+		}
+
+		if ( IsAlive() && ( flMaxHealthDrainRate > 0.f || m_nMaxHealthDrainBucket > 0 ) )
+		{
 			if ( m_dMaxHealthDrainLastUpdate == -1.0 )
 			{
 				m_dMaxHealthDrainLastUpdate = gpGlobals->curtime;
 			}
 
-			const int nFloor = tf_maxhealth_drain_hp_min.GetInt();
+			double dt = gpGlobals->curtime - m_dMaxHealthDrainLastUpdate;
 
-			if ( nOriginalMaxHealth - nFloor > m_nMaxHealthDrainBucket )
+			if ( dt > 0.0 )
 			{
-				int nMaxHealthDrainBucketPrev = m_nMaxHealthDrainBucket;
+				m_dMaxHealthDrainLastUpdate = gpGlobals->curtime;
 
-				// MaxHealth
-				double dDrainRate = ( ( gpGlobals->curtime - m_dMaxHealthDrainLastUpdate ) * flMaxHealthDrainRate ) + nActivationPenalty;
-				m_dMaxHealthDrainAccumulator += dDrainRate;
-				int nMaxHealthDrain = floor( m_dMaxHealthDrainAccumulator );
-				if ( nMaxHealthDrain > 0 )
+				int nActivationPenalty = 0;
+				if ( flMaxHealthDrainRate > 0.f )
 				{
-					m_dMaxHealthDrainAccumulator -= nMaxHealthDrain;
-					m_nMaxHealthDrainBucket += nMaxHealthDrain;
+					if ( m_bMaxHealthRefilling )
+					{
+						nActivationPenalty = tf_maxhealth_drain_deploy_cost.GetInt();
+						m_bMaxHealthRefilling = false;
+					}
+				}
+				else
+				{
+					m_bMaxHealthRefilling = true;
 				}
 
-				// Health
-				float flHealthPerc = (float)GetHealth() / (float)Max( ( iMax - nMaxHealthDrainBucketPrev ), nFloor );
-				m_dMaxHealthDrainHealthAccumulator += ( dDrainRate * flHealthPerc );
-				int nHealthDrain = floor( m_dMaxHealthDrainHealthAccumulator );
-				if ( nHealthDrain > 0 )
-				{
-					m_dMaxHealthDrainHealthAccumulator -= nHealthDrain;
-					int nNewHealth = Max( ( GetHealth() - nHealthDrain ), 1 );
-					SetHealth( nNewHealth );
-				}
-			}
-			
-			iMax = Max( ( iMax - m_nMaxHealthDrainBucket ), nFloor );
-			//DevMsg( "Health/MaxHealth: %i/%i\n", GetHealth(), iMax );
+				double dMaxDrain = Max( 0.0, (double)(nOriginalMaxHealth - nFloor) );
 
-			m_dMaxHealthDrainLastUpdate = gpGlobals->curtime;
- 		}
- 		// Attribute no longer on the active weapon - regen maxhealth
- 		else if ( m_nMaxHealthDrainBucket > 0 )
-		{
-			// Eat away any remaining value in the accumulators
-			if ( !m_bMaxHealthRefilling )
-			{
-				if ( m_dMaxHealthDrainAccumulator > 0.f )
+				double dNewAccumulator = m_dMaxHealthDrainAccumulator;
+				if ( !m_bMaxHealthRefilling )
 				{
-					m_dMaxHealthDrainAccumulator *= -1.f;
+					dNewAccumulator += dt * flMaxHealthDrainRate + nActivationPenalty;
 				}
-				if ( m_dMaxHealthDrainHealthAccumulator > 0.f )
+				else
 				{
-					m_dMaxHealthDrainHealthAccumulator *= -1.f;
-				}
-			}
-
-			m_bMaxHealthRefilling = true;
-
-			flMaxHealthDrainRate = 0.f;
-			CALL_ATTRIB_HOOK_FLOAT( flMaxHealthDrainRate, mod_maxhealth_drain_rate );
-		
- 			// Something yanked the attribute off the player (load-out change, whatever)
-			if ( flMaxHealthDrainRate == 0.f )
-			{
-				ResetMaxHealthDrain();
-			}
- 			else
- 			{
-				int nMaxHealthDrainBucketPrev = m_nMaxHealthDrainBucket;
-				double dRestoreRate = ( gpGlobals->curtime - m_dMaxHealthDrainLastUpdate ) * flMaxHealthDrainRate;
-				m_dMaxHealthDrainAccumulator += dRestoreRate;
-				int nMaxHealthRefill = floor( m_dMaxHealthDrainAccumulator );
-				if ( nMaxHealthRefill > 0 )
-				{
-					m_dMaxHealthDrainAccumulator -= nMaxHealthRefill;
-					m_nMaxHealthDrainBucket -= nMaxHealthRefill;
+					float flRestoreRate = 0.f;
+					CALL_ATTRIB_HOOK_FLOAT( flRestoreRate, mod_maxhealth_drain_rate );
+					dNewAccumulator -= dt * flRestoreRate;
 				}
 
-				// Use previous value to determine percentage
-				float flHealthPerc = (float)GetHealth() / Max( ( iMax - nMaxHealthDrainBucketPrev ), 1 );
-				
-				m_dMaxHealthDrainHealthAccumulator += ( dRestoreRate * flHealthPerc );
-				int nHealthRestore = floor( m_dMaxHealthDrainHealthAccumulator );
-				if ( nHealthRestore > 0 )
+				dNewAccumulator = clamp( dNewAccumulator, 0.0, dMaxDrain );
+				m_dMaxHealthDrainAccumulator = dNewAccumulator;
+
+				int nOldDrainBucket = m_nMaxHealthDrainBucket;
+				m_nMaxHealthDrainBucket = RoundFloatToInt( m_dMaxHealthDrainAccumulator );
+
+				int nOldMaxHealth = Max( nOriginalMaxHealth - nOldDrainBucket, nFloor );
+				int nNewMaxHealth = Max( nOriginalMaxHealth - m_nMaxHealthDrainBucket, nFloor );
+
+				if ( nNewMaxHealth != nOldMaxHealth )
 				{
-					m_dMaxHealthDrainHealthAccumulator -= nHealthRestore;
+					int nOldHealth = GetHealth();
+					int nBaseHealthOld = Min( nOldHealth, nOldMaxHealth );
+					int nOverhealOld = Max( 0, nOldHealth - nOldMaxHealth );
+
+					int nBaseHealthNew = RoundFloatToInt( (float)nBaseHealthOld * (float)nNewMaxHealth / (float)Max( nOldMaxHealth, 1 ) );
+					int nNewHealth = nBaseHealthNew + nOverhealOld;
+
 					int nHealthMaxOverheal = nOriginalMaxHealth * m_Shared.GetMaxOverhealMultiplier();
 					int nHealthMaxAttribute = nOriginalMaxHealth;
 					CALL_ATTRIB_HOOK_INT( nHealthMaxAttribute, add_maxhealth_nonbuffed );
 					int nHealthMax = Max( nHealthMaxOverheal, nHealthMaxAttribute );
-					int nNewHealth = Min( GetHealth() + nHealthRestore, nHealthMax );
+					nNewHealth = Min( nNewHealth, nHealthMax );
+					nNewHealth = Max( nNewHealth, 1 );
+
 					SetHealth( nNewHealth );
 				}
 
-				m_dMaxHealthDrainLastUpdate = gpGlobals->curtime;
-
-				// Done
-				iMax = Max( ( iMax - m_nMaxHealthDrainBucket ), 1 );
-				// DevMsg( "Health/MaxHealth/Original: %i/%i/%i\n", GetHealth(), iMax, nOriginalMaxHealth );
-				if ( iMax == nOriginalMaxHealth )
+				if ( m_nMaxHealthDrainBucket == 0 )
 				{
-					// Don't discard anything left over
-					if ( m_dMaxHealthDrainHealthAccumulator )
-					{
-						SetHealth( GetHealth() + 1 );
-					}
-					
 					ResetMaxHealthDrain();
 				}
- 			}
-		}
-		else if ( m_dMaxHealthDrainLastUpdate != -1.0 )
-		{
-			// This fixes a bug in public where players can trigger a sequence
-			// that initializes m_dMaxHealthDrainLastUpdate, but we really shouldn't,
-			// and when it's finally time to use the value, we end up trying to restore
-			// a massive amount of health based on the time delta with curtime.
-			// There's a better fix for this that probably requires touching more code,
-			// but we should probably ship this first, and then figure it out.
-			ResetMaxHealthDrain();
+			}
+
+			iMax = Max( ( iMax - m_nMaxHealthDrainBucket ), nFloor );
 		}
 	}
 	//
@@ -16552,7 +16688,16 @@ void CTFPlayer::PainSound( const CTakeDamageInfo &info )
 			TFPlayerClassData_t *pData = GetPlayerClass()->GetData();
 			if ( pData )
 			{
-				EmitSound( pData->GetDeathSound( DEATH_SOUND_GENERIC ) );
+				int nDeathSound = DEATH_SOUND_GENERIC;
+				if ( TFGameRules() && TFGameRules()->IsMannVsMachineMode() && GetTeamNumber() == TF_TEAM_PVE_INVADERS )
+				{
+					nDeathSound = DEATH_SOUND_GENERIC_MVM;
+					if ( IsMiniBoss() )
+					{
+						nDeathSound = DEATH_SOUND_GENERIC_GIANT_MVM;
+					}
+				}
+				EmitSound( pData->GetDeathSound( nDeathSound ) );
 			}
 		}
 		return;
@@ -17006,6 +17151,8 @@ void CTFPlayer::CreateRagdollEntity( bool bGib, bool bBurning, bool bElectrocute
 	pRagdoll = dynamic_cast<CTFRagdoll*>( CreateEntityByName( "tf_ragdoll" ) );
 	if ( pRagdoll )
 	{
+		pRagdoll->SetAbsOrigin( GetAbsOrigin() );
+		pRagdoll->SetAbsAngles( GetAbsAngles() );
 		pRagdoll->m_vecRagdollOrigin = GetAbsOrigin();
 		pRagdoll->m_vecRagdollVelocity = GetAbsVelocity();
 		pRagdoll->m_vecForce = m_vecForce;
@@ -17203,6 +17350,8 @@ void CTFPlayer::CreateFeignDeathRagdoll( const CTakeDamageInfo& info, bool bGib,
 	pRagdoll = dynamic_cast<CTFRagdoll*>( CreateEntityByName( "tf_ragdoll" ) );
 	if ( pRagdoll )
 	{
+		pRagdoll->SetAbsOrigin( GetAbsOrigin() );
+		pRagdoll->SetAbsAngles( GetAbsAngles() );
 		pRagdoll->m_vecRagdollOrigin = GetAbsOrigin();
 		pRagdoll->m_vecRagdollVelocity = m_vecFeignDeathVelocity;
 		pRagdoll->m_vecForce = CalcDamageForceVector( info );
@@ -17386,19 +17535,21 @@ void CTFPlayer::RemoveInvisibility( bool bOnAttack )
 	if ( !m_Shared.IsStealthed() )
 		return;
 
-#if defined(MCOMS_BALANCE_PACK)
-	if ( bOnAttack && GetActiveTFWeapon() )
+	static ConVarRef tf_beta_letranger( "tf_beta_letranger" );
+	if ( TFGameRules()->IsBetaActive() && tf_beta_letranger.GetBool() )
 	{
-		// L'Etranger can attack while invis but flash a little
-		int iAddCloakOnHit = 0;
-		CALL_ATTRIB_HOOK_INT_ON_OTHER(GetActiveTFWeapon(), iAddCloakOnHit, add_cloak_on_hit);
-		if (iAddCloakOnHit != 0)
+		if ( bOnAttack && GetActiveTFWeapon() )
 		{
-			m_Shared.OnSpyTouchedByEnemy();
-			return;
+			// L'Etranger can attack while invis but flash a little
+			int iAddCloakOnHit = 0;
+			CALL_ATTRIB_HOOK_INT_ON_OTHER( GetActiveTFWeapon(), iAddCloakOnHit, add_cloak_on_hit );
+			if ( iAddCloakOnHit != 0 )
+			{
+				m_Shared.OnSpyTouchedByEnemy();
+				return;
+			}
 		}
 	}
-#endif
 
 	// remove quickly
 	CTFPlayer *pProvider = ToTFPlayer( m_Shared.GetConditionProvider( TF_COND_STEALTHED_USER_BUFF ) );
@@ -19337,10 +19488,9 @@ void CTFPlayer::Taunt( taunts_t iTauntIndex, int iTauntConcept )
 					// Time for crits!
 					m_Shared.ActivateRageBuff( pActiveWeapon, iBuffType );
 
-#if defined(MCOMS_BALANCE_PACK) || 1
+					// MCOMS_BALANCE_PACK
 					// Don't allow the taunt to be cancelled
 					m_bAllowMoveDuringTaunt = true;
-#endif
 
 					// Pyro needs high defense while he's taunting
 					//m_Shared.AddCond( TF_COND_DEFENSEBUFF_HIGH, 3.0f );
@@ -19526,6 +19676,11 @@ void CTFPlayer::Taunt( taunts_t iTauntIndex, int iTauntConcept )
 		{
 			m_flTauntAttackTime = gpGlobals->curtime + 2.55f;
 			m_iTauntAttack = TAUNTATK_DEMOMAN_BARBARIAN_SWING;
+		}
+		else if ( !V_strnicmp( szResponse, "scenes/player/demoman/low/taunt04", 33 ) ) // There's taunt04_v1 & taunt04_v2
+		{
+			m_flTauntAttackTime = gpGlobals->curtime + 3.83f;
+			m_iTauntAttack = TAUNTATK_DEMOMAN_STICKBOMB_SMACK;
 		}
 	}
 	else if ( IsPlayerClass( TF_CLASS_ENGINEER ) )
@@ -20394,6 +20549,45 @@ void CTFPlayer::DoTauntAttack( void )
 				vecForward = (WorldSpaceCenter() - pEnt->WorldSpaceCenter());
 				VectorNormalize( vecForward );
 				pEnt->TakeDamage( CTakeDamageInfo( this, this, GetActiveTFWeapon(), vecForward * 12000, WorldSpaceCenter(), 500.0f, DMG_CLUB, TF_DMG_CUSTOM_TAUNTATK_BARBARIAN_SWING ) );
+			}
+		}
+	}
+	else if ( iTauntAttack == TAUNTATK_DEMOMAN_STICKBOMB_SMACK )
+	{
+		Vector vecForward;
+		AngleVectors( EyeAngles(), &vecForward );
+		Vector vecEnd = EyePosition() + vecForward * 128;
+		
+		trace_t tr;
+		UTIL_TraceLine( EyePosition(), vecEnd, MASK_SOLID & ~CONTENTS_HITBOX, this, COLLISION_GROUP_PLAYER, &tr );
+
+		if ( tr.fraction < 1.0 )
+		{
+			CBaseEntity* pEnt = tr.m_pEnt;
+
+			if ( pEnt && pEnt->IsPlayer() && pEnt->GetTeamNumber() > LAST_SHARED_TEAM && pEnt->GetTeamNumber() != GetTeamNumber() )
+			{
+				Vector vOrigin = WorldSpaceCenter();
+
+				CTraceFilterSimple traceFilter( this, COLLISION_GROUP_NONE );
+				trace_t tr;
+				UTIL_TraceLine( vOrigin, pEnt->WorldSpaceCenter(), MASK_SOLID, &traceFilter, &tr );
+
+				Vector explodePos = tr.endpos;
+
+				CPVSFilter filter( explodePos );
+				TE_TFExplosion( filter, 0.0f, explodePos, Vector( 0, 0, 1 ), TF_WEAPON_GRENADELAUNCHER, entindex(), -1, SPECIAL1 );
+
+				CTakeDamageInfo info( this, this, GetActiveTFWeapon(), vec3_origin, explodePos, 200.0f, DMG_BLAST | DMG_HALF_FALLOFF | DMG_CRITICAL, TF_DMG_CUSTOM_STICKBOMB_EXPLOSION, &explodePos );
+				info.SetCritType( CTakeDamageInfo::CRIT_FULL );
+				CTFRadiusDamageInfo radiusinfo( &info, explodePos, 146.0f, this );
+				TFGameRules()->RadiusDamage( radiusinfo );
+
+				CTakeDamageInfo selfInfo( this, this, this, 2500.0f, DMG_BLAST | DMG_HALF_FALLOFF, TF_DMG_CUSTOM_STICKBOMB_EXPLOSION );
+				CalculateExplosiveDamageForce( &selfInfo, WorldSpaceCenter() - explodePos, explodePos );
+				TakeDamage( selfInfo );
+
+				// TODO(mcoms): we probably want to replicate other effects from the caber, like hit, detonation/broken, any beta changes
 			}
 		}
 	}

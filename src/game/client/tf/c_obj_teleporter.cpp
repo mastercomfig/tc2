@@ -328,7 +328,6 @@ void C_ObjectTeleporter::ClientThink( void )
 	{
 		SetPoseParameter( m_iDirectionArrowPoseParam, m_flYawToExit);
 	}
-
 }
 
 //-----------------------------------------------------------------------------

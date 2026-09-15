@@ -57,6 +57,7 @@
 #include "econ_item_description.h"
 #include "c_tf_playerresource.h"
 #include "c_team.h"
+#include "tf_hud_menu_voice_selection.h"
 #include "tf_hud_menu_eureka_teleport.h"
 #include "tf_hud_menu_taunt_selection.h"
 #include "tf_hud_inspectpanel.h"
@@ -132,7 +133,8 @@ extern ConVar cl_notifications_show_ingame;
 
 extern ConVar sc_look_sensitivity_scale;
 
-ConVar ui_fps_max("ui_fps_max", "120", FCVAR_ARCHIVE);
+ConVar ui_fps_max("ui_fps_max", "60", FCVAR_ARCHIVE);
+ConVar game_fps_max("game_fps_max", "400", FCVAR_ARCHIVE);
 
 extern bool TournamentHudElementKeyInput( int down, ButtonCode_t keynum, const char *pszCurrentBinding );
 extern bool ArenaClassLayoutKeyInput( int down, ButtonCode_t keynum, const char *pszCurrentBinding );
@@ -396,7 +398,6 @@ ClientModeTFNormal::ClientModeTFNormal()
 	m_bInitializedHudAspect = false;
 
 	m_flLastSlaughterTime = -1.0f;
-	m_flCurMaxFPS = -1.0f;
 
 #if defined( _X360 )
 	m_pScoreboard = NULL;
@@ -1611,6 +1612,32 @@ void ClientModeTFNormal::PostRenderVGui()
 //-----------------------------------------------------------------------------
 bool ClientModeTFNormal::CreateMove( float flInputSampleTime, CUserCmd *cmd )
 {
+	CHudMenuVoiceSelection *pVoiceMenu = GetVoiceMenu();
+	if ( pVoiceMenu )
+	{
+		pVoiceMenu->ProcessQueuedCommands();
+
+		if ( pVoiceMenu->IsMenuOpen() )
+		{
+			if ( pVoiceMenu->ShouldLockMouse() )
+			{
+				pVoiceMenu->UpdateLockState();
+				
+				// Accumulate mouse movement to determine selection
+				pVoiceMenu->AccumulateMouseDelta( cmd->mousedx, cmd->mousedy );
+				
+				// Freeze the view by zeroing out the mouse deltas
+				cmd->mousedx = 0;
+				cmd->mousedy = 0;
+				
+				// Also enforce the original view angles in case other things try to move it
+				VectorCopy( pVoiceMenu->GetInitialViewAngles(), cmd->viewangles );
+				QAngle initial = pVoiceMenu->GetInitialViewAngles();
+				engine->SetViewAngles( initial );
+			}
+		}
+	}
+
 	return BaseClass::CreateMove( flInputSampleTime, cmd );
 }
 
@@ -1709,6 +1736,15 @@ int	ClientModeTFNormal::HudElementKeyInput( int down, ButtonCode_t keynum, const
 	if ( m_pEurekaTeleportMenu )
 	{
 		if ( !m_pEurekaTeleportMenu->HudElementKeyInput( down, keynum, pszCurrentBinding ) )
+		{
+			return 0;
+		}
+	}
+
+	CHudMenuVoiceSelection *pVoiceMenu = GetVoiceMenu();
+	if ( pVoiceMenu && pVoiceMenu->IsMenuOpen() )
+	{
+		if ( !pVoiceMenu->HudElementKeyInput( down, keynum, pszCurrentBinding ) )
 		{
 			return 0;
 		}
@@ -2003,6 +2039,11 @@ void ClientModeTFNormal::Update()
 		UpdateSteamRichPresence();
 	}
 
+	if ( m_eConnectState != k_eConnectState_Disconnected && !engine->IsConnected() && !engine->IsDrawingLoadingImage() )
+	{
+		m_eConnectState = k_eConnectState_Disconnected;
+	}
+
 	if ( m_eLastConnectState != m_eConnectState )
 	{
 		OnConnectStateChanged();
@@ -2245,16 +2286,11 @@ bool ClientModeTFNormal::IsTauntSelectPanelVisible() const
 void ClientModeTFNormal::OnConnectStateChanged()
 {
 	static ConVarRef fps_max( "fps_max" );
-	static ConVarRef ui_fps_max( "ui_fps_max" );
 
 	switch ( m_eConnectState )
 	{
 		case k_eConnectState_Connecting:
 		{
-			if ( m_flCurMaxFPS < 0.0f )
-			{
-				m_flCurMaxFPS = fps_max.GetFloat();
-			}
 			// while loading, keep it at our lowest
 			fps_max.SetValue( 30.0f );
 			break;
@@ -2262,17 +2298,11 @@ void ClientModeTFNormal::OnConnectStateChanged()
 		case k_eConnectState_Connected:
 		{
 			// after loading, restore it.
-			Assert( m_flCurMaxFPS >= 0.0f );
-			fps_max.SetValue( m_flCurMaxFPS >= 0.0f ? m_flCurMaxFPS : 1000.0f );
-			m_flCurMaxFPS = -1.0f;
+			fps_max.SetValue( game_fps_max.GetFloat() );
 			break;
 		}
 		default:
 		{
-			if ( m_flCurMaxFPS < 0.0f )
-			{
-				m_flCurMaxFPS = fps_max.GetFloat();
-			}
 			// if not in game, set fps_max to UI mode.
 			fps_max.SetValue( ui_fps_max.GetFloat() );
 			break;

@@ -91,6 +91,7 @@ public:
 
 	virtual void		Precache( void ) OVERRIDE;
 	virtual int			GetWeaponID( void ) const OVERRIDE { return TF_WEAPON_STICKBOMB; }
+	virtual void		PrimaryAttack( void ) OVERRIDE;
 	virtual void		Smack( void ) OVERRIDE;
 	virtual void		WeaponReset( void ) OVERRIDE;
 	virtual void		WeaponRegenerate( void ) OVERRIDE;
@@ -100,7 +101,7 @@ public:
 	virtual int			GetWorldModelIndex( void ) OVERRIDE;
 	virtual void		OnDataChanged( DataUpdateType_t type ) OVERRIDE;
 #else
-	void				CreateGrenade(CTFPlayer* pPlayer, const Vector& pos, const Vector& vel, float flTimer, float flDmgMult, bool bIsCrit);
+	void CreateGrenade( CTFPlayer* pPlayer, const Vector& pos, const Vector& vel, float flTimer, float flDmgMult, CTakeDamageInfo::ECritType eCritType );
 #endif
 
 	void				SetDetonated( int iVal ) { m_iDetonated = iVal; }

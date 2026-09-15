@@ -115,7 +115,31 @@ void CRoundCounterPanel::ApplySchemeSettings(IScheme *pScheme)
 {
 	BaseClass::ApplySchemeSettings( pScheme );
 
-	LoadControlSettings( "resource/UI/HudRoundCounter.res" );
+	KeyValues* pConditions = new KeyValues( "conditions" );
+
+	static ConVarRef cl_hud_minmode( "cl_hud_minmode", true );
+	if ( cl_hud_minmode.IsValid() && cl_hud_minmode.GetBool() )
+	{
+		AddSubKeyNamed( pConditions, "if_match_min" );
+		if ( mp_winlimit.GetInt() < 1 )
+		{
+			AddSubKeyNamed( pConditions, "if_match_min_norounds" );
+		}
+	}
+	else
+	{
+		if ( mp_winlimit.GetInt() < 1 )
+		{
+			AddSubKeyNamed( pConditions, "if_match_norounds" );
+		}
+	}
+
+	LoadControlSettings( "resource/UI/HudRoundCounter.res", NULL, NULL, pConditions );
+
+	if ( pConditions )
+	{
+		pConditions->deleteThis();
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -295,6 +319,8 @@ CTFHudMatchStatus::CTFHudMatchStatus(const char *pElementName)
 	, BaseClass(NULL, "HudMatchStatus")
 	, m_pTimePanel( NULL )
 	, m_iUseMatchHUD( -1 )
+	, m_iMinmode( -1 )
+	, m_iWinLimit( -1 )
 	, m_eMatchGroupSettings( k_eTFMatchGroup_Invalid )
 {
 	Panel *pParent = g_pClientMode->GetViewport();
@@ -370,6 +396,14 @@ void CTFHudMatchStatus::Reset()
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
+void CTFHudMatchStatus::LevelShutdown( void )
+{
+	m_flMatchSummaryShowTime = -1.0f;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: 
+//-----------------------------------------------------------------------------
 void CTFHudMatchStatus::SetPanelsVisible()
 {
 	m_pRoundCounter->SetVisible( ShouldUseMatchHUD() );
@@ -388,8 +422,13 @@ void CTFHudMatchStatus::ApplySchemeSettings(IScheme *pScheme)
 		pConditions = new KeyValues( "conditions" );
 		AddSubKeyNamed( pConditions, "if_match" );
 
-		// TODO(mcoms): why does GTFGCClientSystem()->GetLiveMatchGroup() sometimes fail?
-		const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( TFGameRules() ? TFGameRules()->GetCurrentMatchGroup() : GTFGCClientSystem()->GetLiveMatchGroup() );
+		static ConVarRef cl_hud_minmode( "cl_hud_minmode", true );
+		if ( cl_hud_minmode.IsValid() && cl_hud_minmode.GetBool() )
+		{
+			AddSubKeyNamed( pConditions, "if_match_min" );
+		}
+
+		const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( TFGameRules() ? TFGameRules()->GetCurrentMatchGroupWithEmulation() : GTFGCClientSystem()->GetLiveMatchGroup() );
 		bool bHasLargeTeam = false;
 		if ( pMatchDesc )
 		{
@@ -400,10 +439,10 @@ void CTFHudMatchStatus::ApplySchemeSettings(IScheme *pScheme)
 		}
 		else
 		{
-			bHasLargeTeam = TFGameRules() && ( GetGlobalTeam(TF_TEAM_RED) && GetGlobalTeam(TF_TEAM_RED)->GetNumPlayers() > 6 || GetGlobalTeam(TF_TEAM_BLUE) && GetGlobalTeam(TF_TEAM_BLUE)->GetNumPlayers() > 6 );
-			if ( TFGameRules() && TFGameRules()->IsEmulatingMatch() == 1 )
+			bHasLargeTeam = TFGameRules() && ( GetGlobalTeam(TF_TEAM_RED) && GetGlobalTeam( TF_TEAM_RED )->GetNumPlayers() > 6 || GetGlobalTeam( TF_TEAM_BLUE ) && GetGlobalTeam( TF_TEAM_BLUE )->GetNumPlayers() > 6 );
+			if ( !bHasLargeTeam )
 			{
-				bHasLargeTeam = true;
+				bHasLargeTeam = TFGameRules()->GetTeamSize( TF_TEAM_RED ) > 6 || TFGameRules()->GetTeamSize( TF_TEAM_BLUE ) > 6;
 			}
 		}
 
@@ -486,13 +525,27 @@ void CTFHudMatchStatus::OnThink()
 	bool bReload = false;
 	int iUseMatchHUD = ShouldUseMatchHUD() ? 1 : 0;
 
-	if (iUseMatchHUD != m_iUseMatchHUD )
+	if ( iUseMatchHUD != m_iUseMatchHUD )
 	{
 		m_iUseMatchHUD = iUseMatchHUD;
 		bReload = true;
 	}
 
-	ETFMatchGroup eCurrentGroup = TFGameRules()->GetCurrentMatchGroup();
+	static ConVarRef cl_hud_minmode( "cl_hud_minmode", true );
+	int iMinmode = ( cl_hud_minmode.IsValid() && cl_hud_minmode.GetBool() ) ? 1 : 0;
+	if ( iMinmode != m_iMinmode )
+	{
+		m_iMinmode = iMinmode;
+		bReload = true;
+	}
+
+	if ( m_iWinLimit != mp_winlimit.GetInt() )
+	{
+		m_iWinLimit = mp_winlimit.GetInt();
+		bReload = true;
+	}
+
+	ETFMatchGroup eCurrentGroup = TFGameRules()->GetCurrentMatchGroupWithEmulation();
 	if ( eCurrentGroup != m_eMatchGroupSettings )
 	{
 		m_eMatchGroupSettings = eCurrentGroup;
@@ -574,6 +627,13 @@ void CTFHudMatchStatus::OnThink()
 				pTimer = dynamic_cast< CTeamRoundTimer* >( ClientEntityList().GetEnt( iActiveTimer ) );
 				bDisplayTimer = ( iActiveTimer != 0 && pTimer && !pTimer->IsDormant() );
 				m_pTimePanel->SetTimerIndex( iActiveTimer );
+			}
+
+			// if there's no timer, we still want to display match time if it's there.
+			static ConVarRef tf_hud_show_servertimelimit( "tf_hud_show_servertimelimit" );
+			if ( !pTimer && mp_timelimit.GetInt() > 0 && tf_hud_show_servertimelimit.GetBool() )
+			{
+				bDisplayTimer = TFGameRules()->GetTimeLeft() > 0;
 			}
 		}
 
@@ -696,6 +756,8 @@ void CTFHudMatchStatus::FireGameEvent( IGameEvent * event )
 	}
 	else if ( FStrEq( "hide_match_summary", event->GetName() ) )
 	{
+		// HACK: force match summary off (hud events are not ordered correctly)
+		TFGameRules()->SuchHacksAboutToHideMatchSummary();
 		// reset the HUD
 		gHUD.ResetHUD();
 		g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( "CompetitiveGame_RestoreChatWindow", false );
@@ -759,13 +821,17 @@ void CTFHudMatchStatus::HandleCountdown( int nTime )
 		if ( TFGameRules()->IsPreRoundPushEnabled() && TFGameRules()->GetRoundsPlayed() == 0 )
 		{
 			ShowRoundSign( TFGameRules()->GetRoundsPlayed() );
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("CompetitiveGame_RestoreChatWindow", false); // Restore chat window to in-game position
 		}
 	case 2:
 		// Drop the round sign with 2 seconds to go on the 1st round
 		if ( !TFGameRules()->IsPreRoundPushEnabled() && TFGameRules()->GetRoundsPlayed() == 0 )
 		{
 			ShowRoundSign( TFGameRules()->GetRoundsPlayed() );
+		}
+		break;
+	case 1:
+		if ( TFGameRules()->GetRoundsPlayed() == 0 )
+		{
 			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("CompetitiveGame_RestoreChatWindow", false); // Restore chat window to in-game position
 		}
 		break;
@@ -1137,6 +1203,27 @@ void CTFHudMatchStatus::UpdateTeamInfo()
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
+bool CTFHudMatchStatus::AreMatchDoorsVisible() const
+{
+	if ( TFGameRules() && ( TFGameRules()->IsCompetitiveMode() || TFGameRules()->IsEmulatingMatch() ) )
+	{
+		if ( TFGameRules()->ShowMatchSummary() || TFGameRules()->IsPlayingMultiSeriesIntermission() )
+		{
+			return true;
+		}
+		float flRestartTime = TFGameRules()->GetRoundRestartTime() - gpGlobals->curtime;
+		if ( flRestartTime > 0.f && flRestartTime <= TOURNAMENT_NOCANCEL_TIME )
+		{
+			return true;
+		}
+	}
+
+	return m_flMatchSummaryShowTime >= 0.0f;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: 
+//-----------------------------------------------------------------------------
 CTFHudItemDraft::CTFHudItemDraft(const char* pElementName)
 	: CHudElement(pElementName)
 	, BaseClass(NULL, "HudItemDraft")
@@ -1176,7 +1263,6 @@ CTFHudItemDraft::CTFHudItemDraft(const char* pElementName)
 
 	ListenForGameEvent("teamplay_round_start");
 	ListenForGameEvent("restart_timer_time");
-	ListenForGameEvent("show_match_summary");
 }
 
 //-----------------------------------------------------------------------------
@@ -1224,7 +1310,13 @@ void CTFHudItemDraft::ApplySchemeSettings(IScheme* pScheme)
 	if (ShouldUseMatchHUD())
 	{
 		pConditions = new KeyValues("conditions");
-		AddSubKeyNamed(pConditions, "if_match");
+		AddSubKeyNamed( pConditions, "if_match" );
+
+		static ConVarRef cl_hud_minmode( "cl_hud_minmode", true );
+		if ( cl_hud_minmode.IsValid() && cl_hud_minmode.GetBool() )
+		{
+			AddSubKeyNamed( pConditions, "if_match_min" );
+		}
 
 		const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription(GTFGCClientSystem()->GetLiveMatchGroup());
 		bool bHasLargeTeam = false;
@@ -1298,54 +1390,6 @@ void CTFHudItemDraft::FireGameEvent(IGameEvent* event)
 	{
 		HandleCountdown(event->GetInt("time"));
 	}
-	else if (FStrEq("show_match_summary", event->GetName()))
-	{
-		if (m_pBlueTeamPanel)
-		{
-			m_pBlueTeamPanel->SetVisible(false);
-		}
-
-		if (m_pRedTeamPanel)
-		{
-			m_pRedTeamPanel->SetVisible(false);
-		}
-
-		const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription(TFGameRules()->GetCurrentMatchGroup());
-
-		// FIX: Refresh versus doors so late-joiners do not see the wrong skin
-		int nSkin = 0;
-		int nSubModel = 0;
-		if (TFGameRules() && TFGameRules()->IsEmulatingMatch())
-		{
-			nSubModel = 1;
-			nSkin = 3;
-		}
-		if (TFGameRules() && TFGameRules()->IsEmulatingMatch() || pMatchDesc && pMatchDesc->BGetRoundDoorParameters(nSkin, nSubModel))
-		{
-			// Is VS doors model not initialized yet?
-			if (m_pMatchStartModelPanel->m_hModel == NULL)
-			{
-				m_pMatchStartModelPanel->UpdateModel();
-			}
-
-			m_pMatchStartModelPanel->SetBodyGroup("logos", nSubModel);
-			m_pMatchStartModelPanel->UpdateModel();
-			m_pMatchStartModelPanel->SetSkin(nSkin);
-		}
-
-		bool bForceDoors = TFGameRules() && TFGameRules()->IsEmulatingMatch();
-		if (bForceDoors || (pMatchDesc && pMatchDesc->BUsesPostRoundDoors()))
-		{
-			if (TFGameRules() && TFGameRules()->MapHasMatchSummaryStage() && ((bForceDoors && !pMatchDesc) || pMatchDesc->BUseMatchSummaryStage()))
-			{
-				g_pClientMode->GetViewportAnimationController()->StartAnimationSequence(this, "HudMatchStatus_ShowMatchWinDoors", false);
-			}
-			else
-			{
-				g_pClientMode->GetViewportAnimationController()->StartAnimationSequence(this, "HudMatchStatus_ShowMatchWinDoors_NoOpen", false);
-			}
-		}
-	}
 #endif
 }
 
@@ -1364,12 +1408,6 @@ bool CTFHudItemDraft::IsVisible(void)
 
 bool CTFHudItemDraft::ShouldDraw(void)
 {
-	// Force to draw during match summary so the doors show up.  This panel 
-	// will try to hide itself if you're dead, but we want to ignore that
-	// behavior and force us to draw.
-	if (TFGameRules() && TFGameRules()->ShowMatchSummary())
-		return true;
-
 	if (gViewPortInterface->GetActivePanel())
 		return false;
 

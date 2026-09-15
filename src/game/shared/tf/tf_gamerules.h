@@ -394,6 +394,8 @@ public:
 
 	virtual bool	PointsMayBeCaptured( void ) OVERRIDE;
 
+	int GetAssignedHumanTeam( void );
+
 #ifdef GAME_DLL
 public:
 	virtual void	Precache( void );
@@ -437,7 +439,6 @@ public:
 
 	void			TeamPlayerCountChanged( CTFTeam *pTeam );
 	void			PowerupTeamImbalance( int nTeam );
-	int				GetAssignedHumanTeam( void );
 	virtual void	HandleSwitchTeams( void );
 	virtual void	HandleScrambleTeams( void );
 	virtual void	HandleTeamShuffle( void );
@@ -590,6 +591,8 @@ protected:
 
 	virtual bool CanChangelevelBecauseOfTimeLimit( void );
 	virtual bool CanGoToStalemate( void );
+
+	virtual bool HandleStalemateConditions( void ) OVERRIDE;
 
 	virtual void RestoreActiveTimer( void );
 
@@ -833,6 +836,10 @@ bool IsCreepWaveMode( void ) const;
 #endif
 
 	bool ShowMatchSummary( void ){ return m_bShowMatchSummary; }
+
+#ifdef CLIENT_DLL
+	void SuchHacksAboutToHideMatchSummary( void ) { m_bShowMatchSummary.SetDirect( false ); }
+#endif
 
 	bool HaveStopWatchWinner( void ) { return m_bStopWatchWinner; }
 
@@ -1344,7 +1351,7 @@ private:
 
 	CNetworkArray( int, m_nSeriesPoints, TF_TEAM_COUNT );
 	CNetworkVar( bool, m_bPlayingMultiSeriesIntermission );
-	bool m_bMatchIsPlayingOut;
+	CNetworkVar( bool, m_bMatchIsPlayingOut );
 	bool m_bStartMatchRoundImmediately;
 
 	float		m_flCTFCaptureBonusTime;

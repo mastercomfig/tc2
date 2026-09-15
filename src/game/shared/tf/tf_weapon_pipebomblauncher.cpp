@@ -32,6 +32,12 @@
 
 #define TF_WEAPON_PIPEBOMB_LAUNCHER_CHARGE_SOUND	"Weapon_StickyBombLauncher.ChargeUp"
 
+ConVar tf_scotres_inner_radius( "tf_scotres_inner_radius", "0.08", FCVAR_REPLICATED | FCVAR_NOTIFY, "Inner screen-space radius for Scottish Resistance reticle cluster targeting." );
+ConVar tf_scotres_outer_radius( "tf_scotres_outer_radius", "0.2", FCVAR_REPLICATED | FCVAR_NOTIFY, "Outer screen-space radius for Scottish Resistance reticle loose/individual targeting." );
+ConVar tf_scotres_chain_step( "tf_scotres_chain_step", "0.8", FCVAR_REPLICATED | FCVAR_NOTIFY, "Scottish Resistance cluster chaining maximum step distance factor (relative to bomb damage radius)." );
+ConVar tf_scotres_chain_budget( "tf_scotres_chain_budget", "2.5", FCVAR_REPLICATED | FCVAR_NOTIFY, "Scottish Resistance cluster chaining maximum total path distance factor (relative to anchor bomb damage radius)." );
+ConVar tf_scotres_aim_score( "tf_scotres_aim_score", "500000", FCVAR_REPLICATED | FCVAR_NOTIFY, "Aiming closeness score for selecting Scottish Resistance anchor bomb." );
+
 //=============================================================================
 //
 // Weapon Pipebomb Launcher tables.
@@ -91,6 +97,11 @@ CTFPipebombLauncher::CTFPipebombLauncher()
 #ifdef CLIENT_DLL
 	m_flNextBombCheckTime = 0;
 	m_bBombThinking = false;
+	m_flDetonateFlashTime = 0.0f;
+	m_flDetonateFlashRadius = 0.0f;
+	m_bDetonateFlashColor = false;
+	m_bTargetingInner = false;
+	m_bTargetingOuter = false;
 #endif
 }
 
@@ -392,7 +403,7 @@ CBaseEntity *CTFPipebombLauncher::FireProjectile( CTFPlayer *pPlayer )
 			CTFGrenadePipebombProjectile *pTemp = m_Pipebombs[0];
 			if ( pTemp )
 			{
-				pTemp->SetTimer( gpGlobals->curtime ); // explode NOW
+				pTemp->SetDetonateTimerLength( 0.0f, true ); // explode NOW
 			}
 
 			m_Pipebombs.Remove(0);
@@ -500,6 +511,14 @@ bool CTFPipebombLauncher::DetonateAction()
 #endif
 			return true;
 		}
+	}
+	else
+	{
+#ifdef CLIENT_DLL
+		m_flDetonateFlashTime = gpGlobals->curtime;
+		m_flDetonateFlashRadius = -1.0f; // Failure flash!
+		m_bDetonateFlashColor = false;
+#endif
 	}
 	return false;
 }
@@ -627,18 +646,32 @@ bool CTFPipebombLauncher::ModifyPipebombsInView( int iEffect )
 	AngleVectors( pPlayer->Weapon_EyeAngles(), &vecPlayerForward, NULL, NULL );
 	vecPlayerForward.NormalizeInPlace();
 
-	// Determine the dynamic dot product threshold based on FOV
-	const float flScreenRadius = 0.15f; 
+	// Determine the dynamic dot product thresholds based on FOV
+	const float flInnerScreenRadius = tf_scotres_inner_radius.GetFloat(); 
+	const float flOuterScreenRadius = tf_scotres_outer_radius.GetFloat(); 
+
 	float flFOV = pPlayer->GetFOV(); 
 	float flTanHalfVert = 0.75f * tan( DEG2RAD( flFOV ) * 0.5f );
-	float flDynamicThreshold = cos( atan( flScreenRadius * flTanHalfVert ) );
+	float flInnerThreshold = cos( atan( flInnerScreenRadius * flTanHalfVert ) );
+	float flOuterThreshold = cos( atan( flOuterScreenRadius * flTanHalfVert ) );
 
 	int count = m_Pipebombs.Count();
+
+#ifdef CLIENT_DLL
+	if ( iEffect == TF_PIPEBOMB_HIGHLIGHT )
+	{
+		m_bTargetingInner = false;
+		m_bTargetingOuter = false;
+	}
+#endif
+
+	bool bDetonatedInner = false;
+	bool bDetonatedOuter = false;
 
 	// Find the anchoring bomb
 	CTFGrenadePipebombProjectile *pAnchorBomb = NULL;
 	float flBestDist = FLT_MAX; // Start with an infinitely large distance
-	for ( int i=0; i<count; ++i )
+	for ( int i = 0; i < count; ++i )
 	{
 		CTFGrenadePipebombProjectile *pTemp = m_Pipebombs[i];
 		if ( !pTemp || pTemp->IsEffectActive( EF_NODRAW ) )
@@ -649,24 +682,109 @@ bool CTFPipebombLauncher::ModifyPipebombsInView( int iEffect )
 		
 		float flDot = DotProduct( vecToTarget, vecPlayerForward );
 
-		// must be inside the targeting circle
-		if ( flDot > flDynamicThreshold )
+		// must be inside the inner targeting circle
+		if ( flDot > flInnerThreshold )
 		{
-			// Prioritize bombs we are looking directly at, but still factor in distance slightly.
-			// The score is lower the better.
-			float flScore = ( 1.0f - flDot ) * 10000.0f + flDistToBomb;
-			
-			if ( flScore < flBestDist )
+			bool bArmed = ( ( gpGlobals->curtime - pTemp->m_flCreationTime ) > pTemp->GetLiveTime() );
+			if ( bArmed )
 			{
-				flBestDist = flScore;
-				pAnchorBomb = pTemp;
+				// Prioritize bombs we are looking directly at, but still factor in distance slightly.
+				// The score is lower the better.
+				float flScore = ( 1.0f - flDot ) / ( 1.0f - flInnerThreshold ) * tf_scotres_aim_score.GetFloat() + flDistToBomb;
+				
+				if ( flScore < flBestDist )
+				{
+					flBestDist = flScore;
+					pAnchorBomb = pTemp;
+				}
+			}
+		}
+	}
+
+	// If we have an anchor bomb, find all connected bombs in the same cluster using Dijkstra's algorithm.
+	// This propagates detonation to adjacent bombs but enforces a path-distance budget to prevent bridging to separate traps.
+	CUtlVector<CTFGrenadePipebombProjectile*> clusterBombs;
+	int iAnchorIndex = -1;
+	if ( pAnchorBomb )
+	{
+		int iClusteringCount = ( count > 128 ) ? 128 : count;
+		for ( int i = 0; i < iClusteringCount; ++i )
+		{
+			if ( m_Pipebombs[i] == pAnchorBomb )
+			{
+				iAnchorIndex = i;
+				break;
+			}
+		}
+
+		if ( iAnchorIndex != -1 )
+		{
+			float flMinPathDist[128];
+			bool bVisited[128];
+			for ( int i = 0; i < iClusteringCount; ++i )
+			{
+				flMinPathDist[i] = FLT_MAX;
+				bVisited[i] = false;
+			}
+
+			flMinPathDist[iAnchorIndex] = 0.0f;
+			float flMaxBudget = pAnchorBomb->GetDamageRadius() * tf_scotres_chain_budget.GetFloat();
+
+			for ( int step = 0; step < iClusteringCount; ++step )
+			{
+				// Find the unvisited node with the smallest path distance
+				int iCurrent = -1;
+				float flBestPathDist = FLT_MAX;
+				for ( int i = 0; i < iClusteringCount; ++i )
+				{
+					if ( !bVisited[i] && flMinPathDist[i] < flBestPathDist )
+					{
+						flBestPathDist = flMinPathDist[i];
+						iCurrent = i;
+					}
+				}
+
+				// If no node is reachable or we exceeded the budget, we are done
+				if ( iCurrent == -1 || flBestPathDist > flMaxBudget )
+					break;
+
+				bVisited[iCurrent] = true;
+				CTFGrenadePipebombProjectile *pCurrent = m_Pipebombs[iCurrent];
+				if ( pCurrent && !pCurrent->IsEffectActive( EF_NODRAW ) )
+				{
+					clusterBombs.AddToTail( pCurrent );
+
+					// Update distances to neighbors
+					for ( int i = 0; i < iClusteringCount; ++i )
+					{
+						if ( bVisited[i] )
+							continue;
+
+						CTFGrenadePipebombProjectile *pTemp = m_Pipebombs[i];
+						if ( !pTemp || pTemp->IsEffectActive( EF_NODRAW ) )
+							continue;
+
+						float flStepDist = pCurrent->GetAbsOrigin().DistTo( pTemp->GetAbsOrigin() );
+						
+						// Chaining check: adjacent bombs must be close enough (relative to bomb damage radius)
+						const float flMaxStep = pCurrent->GetDamageRadius() * tf_scotres_chain_step.GetFloat();
+						if ( flStepDist <= flMaxStep )
+						{
+							float flNewDist = flBestPathDist + flStepDist;
+							if ( flNewDist < flMinPathDist[i] )
+							{
+								flMinPathDist[i] = flNewDist;
+							}
+						}
+					}
+				}
 			}
 		}
 	}
 
 	// detonate all valid bombs
 	bool bFailedToDetonate = true;
-	for ( int i=0; i<count; ++i )
+	for ( int i = 0; i < count; ++i )
 	{
 		CTFGrenadePipebombProjectile *pTemp = m_Pipebombs[i];
 		if ( !pTemp )
@@ -685,47 +803,73 @@ bool CTFPipebombLauncher::ModifyPipebombsInView( int iEffect )
 
 		float flDistToPlayer = pPlayer->GetAbsOrigin().DistTo( pTemp->GetAbsOrigin() );
 		bool bShouldDetonate = false;
+		bool bArmed = ( ( gpGlobals->curtime - pTemp->m_flCreationTime ) > pTemp->GetLiveTime() );
 
-		// Det around the anchor bomb
+		// 1. Detonate around the anchor bomb (entire connected cluster)
 		if ( pAnchorBomb )
 		{
-			float flDistToAnchor = pAnchorBomb->GetAbsOrigin().DistTo( pTemp->GetAbsOrigin() );
-			const float flClusterDist = pTemp->GetDamageRadius() * 0.75f;
-			if ( flDistToAnchor <= flClusterDist )
+			if ( clusterBombs.Find( pTemp ) != clusterBombs.InvalidIndex() )
 			{
 				bShouldDetonate = true;
 			}
 		}
 
-		// Sticky jumping should det too
-		if ( flDistToPlayer < pTemp->GetDamageRadius() )
+		// Calculate dot product to see if inside targeting circles
+		Vector vecToTarget = pTemp->WorldSpaceCenter() - pPlayer->EyePosition();
+		vecToTarget.NormalizeInPlace();
+		float flDot = DotProduct( vecToTarget, vecPlayerForward );
+
+		// 2. Detonate any bomb inside the outer screen radius but outside the inner screen radius
+		// (Disabled when an inner target is detected to avoid interfering with detection precision)
+		if ( !pAnchorBomb && bArmed && flDot > flOuterThreshold && flDot <= flInnerThreshold )
+		{
+			bShouldDetonate = true;
+		}
+
+		// 3. Sticky jumping should detonate under player feet, but only if they are in the air
+		if ( !( pPlayer->GetFlags() & FL_ONGROUND ) && flDistToPlayer < pTemp->GetDamageRadius() )
 		{
 			bShouldDetonate = true;
 		}
 
 		// Execution
-		if ( bShouldDetonate )
+		if ( bShouldDetonate && bArmed )
 		{
 			switch ( iEffect )
 			{
 			case TF_PIPEBOMB_HIGHLIGHT:
 #ifdef CLIENT_DLL
 				pTemp->SetHighlight( true );
+				if ( pAnchorBomb && clusterBombs.Find( pTemp ) != clusterBombs.InvalidIndex() )
+				{
+					m_bTargetingInner = true;
+				}
+				else if ( !pAnchorBomb && flDot > flOuterThreshold )
+				{
+					m_bTargetingOuter = true;
+				}
 #endif
 				break;
 			case TF_PIPEBOMB_DETONATE:
-				bool bArmed = ( ( gpGlobals->curtime - pTemp->m_flCreationTime ) > pTemp->GetLiveTime() );
-				if ( bArmed )
+				bFailedToDetonate = false;
+
+				// Track which region succeeded in detonating a bomb for the visual indicator
+				if ( pAnchorBomb && clusterBombs.Find( pTemp ) != clusterBombs.InvalidIndex() )
 				{
-					bFailedToDetonate = false;
-#ifdef GAME_DLL
-					if ( CanDestroyStickies() )
-					{
-						pTemp->DetonateStickies();
-					}
-#endif
-					pTemp->Detonate();
+					bDetonatedInner = true;
 				}
+				else if ( !pAnchorBomb && flDot > flOuterThreshold )
+				{
+					bDetonatedOuter = true;
+				}
+
+#ifdef GAME_DLL
+				if ( CanDestroyStickies() )
+				{
+					pTemp->DetonateStickies();
+				}
+#endif
+				pTemp->Detonate();
 				break;
 			}
 		}
@@ -736,6 +880,32 @@ bool CTFPipebombLauncher::ModifyPipebombsInView( int iEffect )
 #endif
 		}
 	}
+
+#ifdef CLIENT_DLL
+	if ( iEffect == TF_PIPEBOMB_DETONATE )
+	{
+		m_flDetonateFlashTime = gpGlobals->curtime;
+		if ( !bFailedToDetonate )
+		{
+			if ( bDetonatedInner )
+			{
+				m_flDetonateFlashRadius = flInnerScreenRadius;
+				m_bDetonateFlashColor = true;
+			}
+			else if ( bDetonatedOuter )
+			{
+				m_flDetonateFlashRadius = flOuterScreenRadius;
+				m_bDetonateFlashColor = false;
+			}
+		}
+		else
+		{
+			// Failure! Flash both boundaries in red to show targeting limits
+			m_flDetonateFlashRadius = -1.0f;
+			m_bDetonateFlashColor = false;
+		}
+	}
+#endif
 
 	return bFailedToDetonate;
 }
@@ -750,3 +920,115 @@ bool CTFPipebombLauncher::Reload( void )
 
 	return BaseClass::Reload();
 }
+
+#ifdef CLIENT_DLL
+ConVar cl_scotres_ring_draw_inner( "cl_scotres_ring_draw_inner", "2", FCVAR_ARCHIVE, "Draw the Scottish Resistance inner reticle ring (0 = flash on det, 1 = always, 2 = only when targeting)" );
+ConVar cl_scotres_ring_draw_outer( "cl_scotres_ring_draw_outer", "2", FCVAR_ARCHIVE, "Draw the Scottish Resistance outer reticle ring (0 = flash on det, 1 = always, 2 = only when targeting)" );
+ConVar cl_scotres_ring_thickness( "cl_scotres_ring_thickness", "2", FCVAR_ARCHIVE, "Thickness of the Scottish Resistance reticle rings in pixels" );
+ConVar cl_scotres_ring_inner_r( "cl_scotres_ring_inner_r", "0", FCVAR_ARCHIVE, "Red component of the Scottish Resistance inner ring color" );
+ConVar cl_scotres_ring_inner_g( "cl_scotres_ring_inner_g", "255", FCVAR_ARCHIVE, "Green component of the Scottish Resistance inner ring color" );
+ConVar cl_scotres_ring_inner_b( "cl_scotres_ring_inner_b", "255", FCVAR_ARCHIVE, "Blue component of the Scottish Resistance inner ring color" );
+ConVar cl_scotres_ring_inner_a( "cl_scotres_ring_inner_a", "128", FCVAR_ARCHIVE, "Alpha component of the Scottish Resistance inner ring color" );
+
+ConVar cl_scotres_ring_outer_r( "cl_scotres_ring_outer_r", "255", FCVAR_ARCHIVE, "Red component of the Scottish Resistance outer ring color" );
+ConVar cl_scotres_ring_outer_g( "cl_scotres_ring_outer_g", "128", FCVAR_ARCHIVE, "Green component of the Scottish Resistance outer ring color" );
+ConVar cl_scotres_ring_outer_b( "cl_scotres_ring_outer_b", "0", FCVAR_ARCHIVE, "Blue component of the Scottish Resistance outer ring color" );
+ConVar cl_scotres_ring_outer_a( "cl_scotres_ring_outer_a", "128", FCVAR_ARCHIVE, "Alpha component of the Scottish Resistance outer ring color" );
+
+ConVar cl_scotres_ring_fail_r( "cl_scotres_ring_fail_r", "220", FCVAR_ARCHIVE, "Red component of the Scottish Resistance failure rings color" );
+ConVar cl_scotres_ring_fail_g( "cl_scotres_ring_fail_g", "40", FCVAR_ARCHIVE, "Green component of the Scottish Resistance failure rings color" );
+ConVar cl_scotres_ring_fail_b( "cl_scotres_ring_fail_b", "40", FCVAR_ARCHIVE, "Blue component of the Scottish Resistance failure rings color" );
+ConVar cl_scotres_ring_fail_a( "cl_scotres_ring_fail_a", "96", FCVAR_ARCHIVE, "Alpha component of the Scottish Resistance failure rings color" );
+
+void CTFPipebombLauncher::DrawCrosshair( void )
+{
+	// Draw the base crosshair first
+	BaseClass::DrawCrosshair();
+
+	if ( GetDetonateMode() != TF_DETONATE_MODE_DOT )
+		return;
+
+	CTFPlayer *pPlayer = ToTFPlayer( GetOwner() );
+	if ( !pPlayer )
+		return;
+
+	// Compute screen space center
+	int xCenter = ScreenWidth() / 2;
+	int yCenter = ScreenHeight() / 2;
+
+	bool bInFlash = ( m_flDetonateFlashTime > 0.0f && gpGlobals->curtime < m_flDetonateFlashTime + 0.3f );
+	bool bFlashingFailure = bInFlash && ( m_flDetonateFlashRadius < 0.0f );
+
+	// Draw both rings
+	for ( int ring = 0; ring < 2; ++ring )
+	{
+		bool bIsInner = ( ring == 0 );
+		int nDrawMode = bIsInner ? cl_scotres_ring_draw_inner.GetInt() : cl_scotres_ring_draw_outer.GetInt();
+		bool bIsTargeting = bIsInner ? m_bTargetingInner : m_bTargetingOuter;
+		bool bAlwaysDraw = ( nDrawMode == 1 ) || ( nDrawMode == 2 && bIsTargeting );
+		bool bFlashingSuccess = bInFlash && ( m_flDetonateFlashRadius > 0.0f && ( m_bDetonateFlashColor == bIsInner ) );
+
+		if ( bAlwaysDraw || bFlashingFailure || bFlashingSuccess )
+		{
+			float flAge = gpGlobals->curtime - m_flDetonateFlashTime;
+			float flFlashScale = 1.0f - ( flAge / 0.3f );
+			if ( flFlashScale < 0.0f ) flFlashScale = 0.0f;
+			if ( flFlashScale > 1.0f ) flFlashScale = 1.0f;
+
+			Color clrRing;
+			if ( bFlashingFailure )
+			{
+				// Failure: draw fail color
+				clrRing = Color( 
+					cl_scotres_ring_fail_r.GetInt(), 
+					cl_scotres_ring_fail_g.GetInt(), 
+					cl_scotres_ring_fail_b.GetInt(), 
+					(int)( flFlashScale * cl_scotres_ring_fail_a.GetInt() ) 
+				);
+			}
+			else if ( bFlashingSuccess )
+			{
+				// Success flash: flash bright success color
+				int nMaxAlpha = bIsInner ? cl_scotres_ring_inner_a.GetInt() : cl_scotres_ring_outer_a.GetInt();
+				int nTargetAlpha = (int)( flFlashScale * 255.0f );
+				if ( nTargetAlpha < nMaxAlpha && bAlwaysDraw )
+				{
+					nTargetAlpha = nMaxAlpha;
+				}
+				else if ( !bAlwaysDraw )
+				{
+					nTargetAlpha = (int)( flFlashScale * nMaxAlpha );
+				}
+
+				clrRing = Color(
+					bIsInner ? cl_scotres_ring_inner_r.GetInt() : cl_scotres_ring_outer_r.GetInt(),
+					bIsInner ? cl_scotres_ring_inner_g.GetInt() : cl_scotres_ring_outer_g.GetInt(),
+					bIsInner ? cl_scotres_ring_inner_b.GetInt() : cl_scotres_ring_outer_b.GetInt(),
+					nTargetAlpha
+				);
+			}
+			else
+			{
+				// Idle persistent draw
+				clrRing = Color(
+					bIsInner ? cl_scotres_ring_inner_r.GetInt() : cl_scotres_ring_outer_r.GetInt(),
+					bIsInner ? cl_scotres_ring_inner_g.GetInt() : cl_scotres_ring_outer_g.GetInt(),
+					bIsInner ? cl_scotres_ring_inner_b.GetInt() : cl_scotres_ring_outer_b.GetInt(),
+					bIsInner ? cl_scotres_ring_inner_a.GetInt() : cl_scotres_ring_outer_a.GetInt()
+				);
+			}
+
+			float flRadius = bIsInner ? tf_scotres_inner_radius.GetFloat() : tf_scotres_outer_radius.GetFloat();
+			float flPixelRadius = flRadius * ( ScreenHeight() * 0.5f );
+
+			// Draw the circle
+			vgui::surface()->DrawSetColor( clrRing );
+			int nThickness = MAX( 1, cl_scotres_ring_thickness.GetInt() );
+			for ( int i = 0; i < nThickness; ++i )
+			{
+				vgui::surface()->DrawOutlinedCircle( xCenter, yCenter, (int)flPixelRadius + i, 64 );
+			}
+		}
+	}
+}
+#endif

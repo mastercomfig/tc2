@@ -36,6 +36,8 @@
 #include "tf_ladder_data.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
+#include <cmath>
+
 #include "tier0/memdbgon.h"
 
 void AddSubKeyNamed( KeyValues *pKeys, const char *pszName );
@@ -1059,8 +1061,8 @@ void CTFMatchSummary::UpdateMatchTimeRemaining()
 	m_pMatchSeriesLabel->SetVisible( true );
 	m_pMatchNextSeriesLabel->SetVisible( true );
 	m_pMatchTimeRemainingTitleLabel->SetVisible( true );
-	m_pMatchTimeRemainingTitleLabel->SetText( bTieBreaker ? "#Scoreboard_TimeLeftLabel_TieBreaker" : "#Scoreboard_TimeLeftLabel_Series" );
-	m_pMatchTimeRemainingLabel->SetVisible( !bTieBreaker );
+	m_pMatchTimeRemainingTitleLabel->SetText( bTieBreaker ? "#Scoreboard_TimeLeftLabel_TieBreaker" : ( iTimeLeft == 0 ? "TF_HUD_ServerChangeOnSeriesEnd" : "#Scoreboard_TimeLeftLabel_Series" ) );
+	m_pMatchTimeRemainingLabel->SetVisible( iTimeLeft > 0 );
 
 	wchar_t wszSeriesNum[16];
 	swprintf( wszSeriesNum, ARRAYSIZE( wszSeriesNum ), L"%d", TFGameRules()->GetSeriesCount() );
@@ -1069,7 +1071,13 @@ void CTFMatchSummary::UpdateMatchTimeRemaining()
 	g_pVGuiLocalize->ConstructString_safe( wszSeries, g_pVGuiLocalize->Find( "TF_Series_TitleCount" ), 1, wszSeriesNum );
 
 	wchar_t wszNextSeriesTime[16];
-	swprintf( wszNextSeriesTime, ARRAYSIZE( wszNextSeriesTime ), L"%d", Ceil2Int( TFGameRules()->GetStateTransitionTime() - gpGlobals->curtime ) );
+	float flEndTime = TFGameRules()->GetStateTransitionTime();
+	float endTimeIntegralPart;
+	std::modf( flEndTime, &endTimeIntegralPart );
+	float mapStartIgnoredIntegralPart;
+	float mapStartDecimalPart = std::modf( TeamplayRoundBasedRules()->GetMapResetTime(), &mapStartIgnoredIntegralPart );
+	flEndTime = endTimeIntegralPart + mapStartDecimalPart;
+	swprintf( wszNextSeriesTime, ARRAYSIZE( wszNextSeriesTime ), L"%d", ( int ) ( flEndTime - gpGlobals->curtime ) );
 
 	wchar_t wszNextSeries[128];
 	g_pVGuiLocalize->ConstructString_safe( wszNextSeries, g_pVGuiLocalize->Find( "TF_Series_NextIn" ), 1, wszNextSeriesTime );
@@ -1079,10 +1087,6 @@ void CTFMatchSummary::UpdateMatchTimeRemaining()
 
 	if ( iTimeLeft == 0 )
 	{
-		if ( !bTieBreaker )
-		{
-			g_pVGuiLocalize->ConstructString_safe( wzServerTimeLeft, g_pVGuiLocalize->Find( "#TF_HUD_ServerChangeOnSeriesEnd" ), 0 );
-		}
 		m_pMainStatsContainer->SetDialogVariable( "servertimeleft", wzServerTimeLeft );
 	}
 	else
@@ -1092,7 +1096,14 @@ void CTFMatchSummary::UpdateMatchTimeRemaining()
 		int iSeconds = ( iTimeLeft % 60 );
 
 		_snwprintf( wzServerTimeHrsLeft, ARRAYSIZE( wzServerTimeHrsLeft ), L"%i", iHours );
-		_snwprintf( wzServerTimeMinLeft, ARRAYSIZE( wzServerTimeMinLeft ), L"%02i", iMinutes );
+		if ( iHours == 0 )
+		{
+			_snwprintf( wzServerTimeMinLeft, ARRAYSIZE( wzServerTimeMinLeft ), L"%i", iMinutes );
+		}
+		else
+		{
+			_snwprintf( wzServerTimeMinLeft, ARRAYSIZE( wzServerTimeMinLeft ), L"%02i", iMinutes );
+		}
 		_snwprintf( wzServerTimeSecLeft, ARRAYSIZE( wzServerTimeSecLeft ), L"%02i", iSeconds );
 
 		if ( iHours == 0 )

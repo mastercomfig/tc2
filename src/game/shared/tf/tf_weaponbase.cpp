@@ -38,6 +38,7 @@
 #include "particle_parse.h"
 #include "tf_weaponbase_grenadeproj.h"
 #include "tf_weapon_compound_bow.h"
+#include "tf_weapon_fireaxe.h"
 #include "tf_projectile_arrow.h"
 #include "tf_gamestats.h"
 #include "bot/tf_bot_manager.h"
@@ -239,6 +240,8 @@ BEGIN_PREDICTION_DATA( CTFWeaponBase )
 	DEFINE_PRED_FIELD( m_bReloadedThroughAnimEvent, FIELD_BOOLEAN, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_bDisguiseWeapon, FIELD_BOOLEAN, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD_TOL( m_flLastCritCheckTime, FIELD_FLOAT, FTYPEDESC_INSENDTABLE, TD_MSECTOLERANCE ),	
+	DEFINE_FIELD( m_flLastRapidFireCritCheckTime, FIELD_FLOAT ),
+	DEFINE_FIELD( m_flCritTime, FIELD_FLOAT ),
 	DEFINE_PRED_FIELD_TOL( m_flReloadPriorNextFire, FIELD_FLOAT, FTYPEDESC_INSENDTABLE, TD_MSECTOLERANCE ),	
 	DEFINE_PRED_FIELD_TOL( m_flLastFireTime, FIELD_FLOAT, FTYPEDESC_INSENDTABLE, TD_MSECTOLERANCE ),	
 	DEFINE_PRED_FIELD_TOL( m_flLastAccurateFireTime, FIELD_FLOAT, FTYPEDESC_INSENDTABLE, TD_MSECTOLERANCE ),	
@@ -1242,6 +1245,22 @@ void CTFWeaponBase::Drop( const Vector &vecVelocity )
 	}
 #endif
 
+#ifndef CLIENT_DLL
+	// For disguise weapons specifically, the viewmodel-only extra wearable
+	// (e.g. botkiller medigun head) must be removed before BaseClass::Drop
+	// clears OwnerEntity — otherwise on disguise-weapon swap it orphans on
+	// the spy's viewmodel and accumulates one per swap. The world-model
+	// extra (e.g. soldier banner) is intentionally NOT removed here so
+	// it remains visible across disguise-weapon swaps within the same
+	// disguise; We cap Wearables during assingment
+	// RemoveDisguiseWearables sweeps it up at full disguise removal which prevents the leak.
+	if ( m_bDisguiseWeapon && m_hExtraWearableViewModel )
+	{
+		m_hExtraWearableViewModel->RemoveFrom( GetOwnerEntity() );
+		m_hExtraWearableViewModel = NULL;
+	}
+#endif
+
 	BaseClass::Drop( vecVelocity );
 
 	ReapplyProvision();
@@ -1870,14 +1889,7 @@ bool CTFWeaponBase::CalcIsAttackCriticalHelper()
 #endif // _DEBUG
 	
 	// Track each check
-#ifdef GAME_DLL
 	m_nCritChecks++;
-#else
-	if ( prediction->IsFirstTimePredicted() )
-	{
-		m_nCritChecks++;
-	}
-#endif // GAME_DLL
 
 	// Seed says crit.  Run it by the manager.
 	if ( bCrit )
@@ -2127,12 +2139,10 @@ bool CTFWeaponBase::ReloadSingly( void )
 			if ( SendWeaponAnim( ACT_RELOAD_START ) )
 			{
 				float SeqDuration = SequenceDuration();
-#if defined(MCOMS_BALANCE_PACK)
-				if ( GetWeaponID() == TF_WEAPON_PARTICLE_CANNON )
+				if ( TFGameRules()->IsBetaActive() && GetWeaponID() == TF_WEAPON_PARTICLE_CANNON )
 				{
 					SeqDuration *= 1.15f;
 				}
-#endif
 				SetReloadTimer( SeqDuration );
 			}
 			else
@@ -5373,6 +5383,7 @@ void CTFWeaponBase::ApplyOnHitAttributes( CBaseEntity *pVictimBaseEntity, CTFPla
 		pAttacker->m_Shared.AddCond( TF_COND_SPEED_BOOST, iSpeedBoostOnHit );
 	}
 
+
 	if ( pVictim )
 	{
 		if ( pVictim->m_Shared.InCond( TF_COND_MAD_MILK ) )
@@ -6046,9 +6057,9 @@ QAngle CTFWeaponBase::GetSpreadAngles( void )
 		angEyes += angSpread;
 	}
 
-#if defined(MCOMS_BALANCE_PACK)
+#if 0
 	// Airstrike gets accuracy penalty while in air
-	if ( pOwner && pOwner->m_Shared.InCond(TF_COND_BLASTJUMPING) )
+	if ( TFGameRules()->IsBetaActive() && pOwner && pOwner->m_Shared.InCond(TF_COND_BLASTJUMPING) )
 	{
 		// Using this attr to key in the AirStrike
 		float flRocketJumpAttackBonus = 1.0f;
@@ -6089,11 +6100,8 @@ bool CTFWeaponBase::AreRandomCritsEnabled( void )
 		if ( TFGameRules()->IsPowerupMode() )
 			return false;
 
-		const IMatchGroupDescription *pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroup() );
+		const IMatchGroupDescription *pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroupWithEmulation() );
 		if ( pMatchDesc && !pMatchDesc->BUsesRandomCrits() )
-			return false;
-
-		if ( TFGameRules()->IsEmulatingMatch() == 2 )
 			return false;
 
 		if ( TFGameRules()->IsCompetitiveGame() )
@@ -6139,11 +6147,17 @@ bool CTFWeaponBase::DeflectProjectiles()
 	AngleVectors( pOwner->EyeAngles(), &vecForward, &vecRight, &vecUp );
 	Vector vecCenter = vecEye + vecForward * GetDeflectionRadius();
 
+	// The old reflect box was a cube with half-extents of GetDeflectionRadius().
+	// The maximum distance to a corner from the center was GetDeflectionRadius() * sqrt(3).
+	// We use this as our broadphase box, then reduce it via a sphere check.
+	float flMaxCornerRadius = GetDeflectionRadius() * 1.73205081f; // sqrt(3)
+	Vector vecExtents( flMaxCornerRadius, flMaxCornerRadius, flMaxCornerRadius );
+
 	// Get a list of entities in the box defined by vecSize at VecCenter.
 	// We will then try to deflect everything in the box.
 	const int maxCollectedEntities = 64;
 	CBaseEntity	*pObjects[ maxCollectedEntities ];
-	int count = UTIL_EntitiesInSphere( pObjects, maxCollectedEntities, vecCenter, GetDeflectionRadius(), FL_CLIENT | FL_GRENADE );
+	int count = UTIL_EntitiesInBox( pObjects, maxCollectedEntities, vecCenter - vecExtents, vecCenter + vecExtents, FL_CLIENT | FL_GRENADE );
 
 	//NDebugOverlay::Sphere( vecCenter, GetDeflectionRadius(), 0, 255, 0, 40, 3 );
 
@@ -6159,6 +6173,18 @@ bool CTFWeaponBase::DeflectProjectiles()
 			continue;
 
 		if ( pObjects[i]->IsPlayer() && pObjects[i]->GetTeamNumber() == TEAM_SPECTATOR )
+			continue;
+
+		// It shouldn't be able to reflect anything behind the Pyro (180 dot product)
+		Vector vecTargetCenter = pObjects[i]->WorldSpaceCenter();
+		Vector vecToTarget = vecTargetCenter - vecEye;
+		vecToTarget.NormalizeInPlace();
+		if ( DotProduct( vecForward, vecToTarget ) < 0.0f )
+			continue;
+
+		// Reduce radius further by a sphere radius check against the entity's bounds
+		float flDistToCenter = pObjects[i]->CollisionProp()->CalcDistanceFromPoint( vecCenter );
+		if ( flDistToCenter > flMaxCornerRadius )
 			continue;
 
 		if ( pOwner->FVisible( pObjects[i], MASK_SOLID ) == false )
@@ -6285,6 +6311,7 @@ bool CTFWeaponBase::DeflectEntity( CBaseEntity *pTarget, CTFPlayer *pOwner, Vect
 
 	// Send the entity back where it came.
 	// If we want per-entity physical deflection behavior this could move into ::Deflected
+	CTFWeaponBaseGrenadeProj* pBaseGrenade = pTarget->IsBaseProjectile() ? dynamic_cast<CTFWeaponBaseGrenadeProj*>( pTarget ) : NULL;
 	IPhysicsObject *pPhysicsObject = pTarget->VPhysicsGetObject();
 	AngularImpulse angularimp;
 	if ( pPhysicsObject )
@@ -6295,7 +6322,8 @@ bool CTFWeaponBase::DeflectEntity( CBaseEntity *pTarget, CTFPlayer *pOwner, Vect
 	vecVel = flVel * vecDir;
 	if ( pPhysicsObject )
 	{
-		if ( pPhysicsObject->IsMotionEnabled() == false )
+		// if the sticky is stuck OR we are pushing the stuck sticky around, then do the pushaway behavior.
+		if ( pPhysicsObject->IsMotionEnabled() == false || ( pBaseGrenade && pBaseGrenade->GetDeflectOwner() == pOwner ) )
 		{
 			vecDir = pTarget->WorldSpaceCenter() - pOwner->WorldSpaceCenter();
 			VectorNormalize( vecDir );
@@ -6728,7 +6756,51 @@ void CTFWeaponBase::CheckReload( void )
 	}
 	else
 	{
-		BaseClass::CheckReload();
+		if ( m_bReloadsSingly )
+		{
+			CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
+			if ( !pOwner )
+				return;
+
+			if ((m_bInReload) && (m_flNextPrimaryAttack <= gpGlobals->curtime))
+			{
+				// TODO(mcoms): what if we have a secondary fire action?
+				if ( pOwner->m_nButtons & IN_ATTACK && m_iClip1 > 0 )
+				{
+					m_bInReload = false;
+					return;
+				}
+
+				// If out of ammo end reload
+				if (pOwner->GetAmmoCount(m_iPrimaryAmmoType) <=0)
+				{
+					FinishReload();
+					return;
+				}
+				// If clip not full reload again
+				else if (m_iClip1 < GetMaxClip1())
+				{
+					// Add them to the clip
+					m_iClip1 += 1;
+					pOwner->RemoveAmmo( 1, m_iPrimaryAmmoType );
+
+					Reload();
+					return;
+				}
+				// Clip full, stop reloading
+				else
+				{
+					FinishReload();
+					m_flNextPrimaryAttack	= gpGlobals->curtime;
+					m_flNextSecondaryAttack = gpGlobals->curtime;
+					return;
+				}
+			}
+		}
+		else
+		{
+			BaseClass::CheckReload();
+		}
 	}
 }
 
@@ -6875,12 +6947,14 @@ bool CTFWeaponBase::CanBeCritBoosted( void )
 
 bool CTFWeaponBase::CanHaveRevengeCrits( void )
 {
-#if !defined(MCOMS_BALANCE_PACK)
-	int iSapperCrits = 0;
-	CALL_ATTRIB_HOOK_INT( iSapperCrits, sapper_kills_collect_crits );
-	if ( iSapperCrits != 0 )
-		return true;
-#endif
+	static ConVarRef tf_beta_diamondback( "tf_beta_diamondback" );
+	if ( !TFGameRules()->IsBetaActive() || !tf_beta_diamondback.GetBool() )
+	{
+		int iSapperCrits = 0;
+		CALL_ATTRIB_HOOK_INT( iSapperCrits, sapper_kills_collect_crits );
+		if ( iSapperCrits != 0 )
+			return true;
+	}
 
 	int iExtinguishCrits = 0;
 	CALL_ATTRIB_HOOK_INT( iExtinguishCrits, extinguish_revenge );

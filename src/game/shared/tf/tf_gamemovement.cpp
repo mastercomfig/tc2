@@ -56,6 +56,9 @@ ConVar  tf_parachute_maxspeed_z( "tf_parachute_maxspeed_z", "-100.0f", FCVAR_DEV
 ConVar  tf_parachute_maxspeed_onfire_z( "tf_parachute_maxspeed_onfire_z", "-100.0f", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "Max Z Speed when on Fire and Parachute is deployed" );
 ConVar  tf_parachute_aircontrol( "tf_parachute_aircontrol", "2.5f", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "Multiplier for how much air control players have when Parachute is deployed" );
 ConVar	tf_parachute_deploy_toggle_allowed( "tf_parachute_deploy_toggle_allowed", "0", FCVAR_REPLICATED | FCVAR_DEVELOPMENTONLY );
+ConVar  tf_parachute_cooldown( "tf_parachute_cooldown", "0.4f", FCVAR_REPLICATED, "Cooldown in seconds for deploying/undeploying the parachute" );
+ConVar  tf_parachute_steering_tightness( "tf_parachute_steering_tightness", "3.0f", FCVAR_REPLICATED, "Rate at which horizontal velocity is redirected to view angle when parachuting" );
+ConVar  tf_parachute_swoop_conversion( "tf_parachute_swoop_conversion", "0.25f", FCVAR_REPLICATED, "Percentage of downward speed converted to forward speed upon deploy" );
 
 ConVar  tf_halloween_kart_aircontrol( "tf_halloween_kart_aircontrol", "1.2f", FCVAR_CHEAT | FCVAR_REPLICATED, "Multiplier for how much air control players have when in Kart Mode" );
 ConVar	tf_ghost_up_speed( "tf_ghost_up_speed", "300.f", FCVAR_CHEAT | FCVAR_REPLICATED, "Speed that ghost go upward while holding jump key" );
@@ -195,8 +198,46 @@ void CTFGameMovement::PlayerMove()
 	if ( m_pTFPlayer->m_Shared.InCond( TF_COND_LOST_FOOTING ) )
 		{ mv->m_flClientMaxSpeed = mv->m_flMaxSpeed; }
 
+	QAngle vecOldViewAngles = mv->m_vecViewAngles;
+	
+	if ( m_pTFPlayer->m_Shared.InCond( TF_COND_SHIELD_CHARGE ) )
+	{
+		float flCap = m_pTFPlayer->m_Shared.CalculateChargeCap();
+		
+		if ( flCap < 50.0f )
+		{
+			float flDiff = AngleDiff( vecOldViewAngles[YAW], m_pTFPlayer->m_Shared.m_flChargeYaw );
+			if ( abs( flDiff ) > flCap )
+			{
+				if ( flDiff > 0.0f )
+					m_pTFPlayer->m_Shared.m_flChargeYaw = AngleNormalize( m_pTFPlayer->m_Shared.m_flChargeYaw + flCap );
+				else
+					m_pTFPlayer->m_Shared.m_flChargeYaw = AngleNormalize( m_pTFPlayer->m_Shared.m_flChargeYaw - flCap );
+			}
+			else
+			{
+				m_pTFPlayer->m_Shared.m_flChargeYaw = vecOldViewAngles[YAW];
+			}
+
+			mv->m_vecViewAngles[YAW] = m_pTFPlayer->m_Shared.m_flChargeYaw;
+		}
+		else
+		{
+			m_pTFPlayer->m_Shared.m_flChargeYaw = vecOldViewAngles[YAW];
+		}
+	}
+	else
+	{
+		m_pTFPlayer->m_Shared.m_flChargeYaw = vecOldViewAngles[YAW];
+	}
+
 	// call base class to do movement
 	BaseClass::PlayerMove();
+	
+	if ( m_pTFPlayer->m_Shared.InCond( TF_COND_SHIELD_CHARGE ) )
+	{
+		mv->m_vecViewAngles = vecOldViewAngles;
+	}
 
 	// handle player's interaction with water
 	int nNewWaterLevel = m_pTFPlayer->GetWaterLevel();
@@ -284,6 +325,7 @@ unsigned int CTFGameMovement::PlayerSolidMask( bool brushOnly )
 
 ConVar tf_movement_substep_time("tf_movement_substep_time", "0.01", FCVAR_REPLICATED, "Movement will be substepped at increments of this value until reaching the total tick time.", true, 0.001f, true, 0.1f);
 ConVar tf_movement_substep_max("tf_movement_substep_max", "8", FCVAR_REPLICATED, "Movement will be substepped at a maximum of this many iterations before using the remainder of the tick time.", true, 1, true, 25);
+ConVar tf_movement_aircontrol_ref_ms("tf_movement_aircontrol_ref_ms", "15.0", FCVAR_REPLICATED, "Reference frame interval in milliseconds for scaling air control / air speed cap across tickrates (15ms = 66.6666 Hz). Set to 0 to disable.", true, 0.0f, true, 100.0f);
 
 float ComputeSubTime( float flTime, int Iterations )
 {
@@ -1081,11 +1123,7 @@ void CTFGameMovement::AirDash( void )
 	CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( m_pTFPlayer, flJumpMod, mod_jump_height );
 	// Weapon-restricted version
 	CTFWeaponBase *pWpn = m_pTFPlayer->GetActiveTFWeapon();
-#if defined(MCOMS_BALANCE_PACK)
-	if ( pWpn && GAMEMOVEMENT_NONSUB_CURTIME >= pWpn->GetLastReadyTime() )
-#else
-	if ( pWpn )
-#endif
+	if ( pWpn && ( !TFGameRules()->IsBetaActive() || GAMEMOVEMENT_NONSUB_CURTIME >= pWpn->GetLastReadyTime() ) )
 	{
 		CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( pWpn, flJumpMod, mod_jump_height_from_weapon );
 	}
@@ -1102,12 +1140,14 @@ void CTFGameMovement::AirDash( void )
 		{
 			m_pTFPlayer->m_Shared.SetScoutHypeMeter( Max( flHype - iHypeResetsOnJump, 0.0f ) );
 		}
-#if defined(MCOMS_BALANCE_PACK)
-		if (pSodaPopper)
+		static ConVarRef tf_beta_sodapopper( "tf_beta_sodapopper" );
+		if ( TFGameRules()->IsBetaActive() && tf_beta_sodapopper.GetBool() )
 		{
-			pSodaPopper->FinishReload();
+			if ( pSodaPopper )
+			{
+				pSodaPopper->FinishReload();
+			}
 		}
-#endif
 		// UNDONE: this is handled by condition think now
 #if 0
 		if ( m_pTFPlayer->m_Shared.IsHypeBuffed() && m_pTFPlayer->m_Shared.GetScoutHypeMeter() <= 0.0f )
@@ -1229,6 +1269,10 @@ void CTFGameMovement::ToggleParachute()
 	if ( mv->m_nOldButtons & IN_JUMP )
 		return;
 
+	// Can't while taunting / full stunned
+	if ( m_pTFPlayer->m_Shared.InCond( TF_COND_TAUNTING ) )
+		return;
+
 	// Can not add if in kart (Kart code does it for spell) but players can manually undeploy
 	if ( m_pTFPlayer->m_Shared.InCond( TF_COND_HALLOWEEN_KART ) )
 	{
@@ -1245,20 +1289,52 @@ void CTFGameMovement::ToggleParachute()
 	CALL_ATTRIB_HOOK_INT_ON_OTHER( m_pTFPlayer, iParachute, parachute_attribute );
 	if ( iParachute )
 	{
-		// Toggle between the conditions
 		if ( m_pTFPlayer->m_Shared.InCond( TF_COND_PARACHUTE_ACTIVE ) )
 		{
+			// Can undeploy at any time, but doing so resets the cooldown timer
 			m_pTFPlayer->m_Shared.RemoveCond( TF_COND_PARACHUTE_ACTIVE );
+			if ( TFGameRules() && TFGameRules()->IsBetaActive() )
+			{
+				m_pTFPlayer->m_Shared.SetParachuteNextDeployTime( gpGlobals->curtime + tf_parachute_cooldown.GetFloat() );
+			}
 		}
 		else
 		{
 			bool bOnGround = ( m_pTFPlayer->GetFlags() & FL_ONGROUND );
 			int iParachuteDisabled = 0;
 			CALL_ATTRIB_HOOK_INT_ON_OTHER( m_pTFPlayer, iParachuteDisabled, parachute_disabled );
-			if ( !bOnGround && !iParachuteDisabled && ( tf_parachute_deploy_toggle_allowed.GetBool() || !m_pTFPlayer->m_Shared.InCond( TF_COND_PARACHUTE_DEPLOYED ) ) )
+			bool bCanDeploy;
+			if ( TFGameRules() && TFGameRules()->IsBetaActive() )
+			{
+				bCanDeploy = !bOnGround && !iParachuteDisabled && gpGlobals->curtime >= m_pTFPlayer->m_Shared.GetParachuteNextDeployTime();
+			}
+			else
+			{
+				bCanDeploy = !bOnGround && !iParachuteDisabled && ( tf_parachute_deploy_toggle_allowed.GetBool() || !m_pTFPlayer->m_Shared.InCond( TF_COND_PARACHUTE_DEPLOYED ) );
+			}
+			if ( bCanDeploy )
 			{
 				m_pTFPlayer->m_Shared.AddCond( TF_COND_PARACHUTE_ACTIVE );
 				m_pTFPlayer->m_Shared.AddCond( TF_COND_PARACHUTE_DEPLOYED );
+				if ( TFGameRules() && TFGameRules()->IsBetaActive() )
+				{
+					m_pTFPlayer->m_Shared.SetParachuteNextDeployTime( gpGlobals->curtime + tf_parachute_cooldown.GetFloat() );
+
+					// Swoop Mechanic: convert downward fall speed into forward speed
+					if ( mv->m_vecVelocity[2] < 0 )
+					{
+						float flSwoopFactor = tf_parachute_swoop_conversion.GetFloat();
+						if ( flSwoopFactor > 0.0f )
+						{
+							float flFallSpeed = -mv->m_vecVelocity[2];
+							Vector forward;
+							AngleVectors( mv->m_vecViewAngles, &forward );
+							forward[2] = 0;
+							VectorNormalize( forward );
+							mv->m_vecVelocity += forward * (flFallSpeed * flSwoopFactor);
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1318,14 +1394,14 @@ bool CTFGameMovement::CheckJumpButton()
 		return true;
 	}
 
+	ToggleParachute();
+
 	// Can I jump?
 	if ( !m_pTFPlayer->CanJump() )
 		return false;
 
 	bool bAirDash = false;
 	bool bOnGround = ( player->GetGroundEntity() != NULL );
-
-	ToggleParachute();
 
 	// Cannot jump while ducked.
 	if ( player->GetFlags() & FL_DUCKING )
@@ -1417,35 +1493,33 @@ bool CTFGameMovement::CheckJumpButton()
 	CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( m_pTFPlayer, flJumpMod, mod_jump_height );
 	// Weapon-restricted version
 	CTFWeaponBase *pWpn = m_pTFPlayer->GetActiveTFWeapon();
-#if defined(MCOMS_BALANCE_PACK)
-	if ( pWpn && GAMEMOVEMENT_NONSUB_CURTIME >= pWpn->GetLastReadyTime() )
-#else
-	if ( pWpn )
-#endif
+	if ( pWpn && ( !TFGameRules()->IsBetaActive() || GAMEMOVEMENT_NONSUB_CURTIME >= pWpn->GetLastReadyTime() ) )
 	{
 		CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( pWpn, flJumpMod, mod_jump_height_from_weapon );
 	}
 
-#if defined(MCOMS_BALANCE_PACK)
-	if (pWpn && pWpn->GetWeaponID() == TF_WEAPON_SYRINGEGUN_MEDIC)
+	static ConVarRef tf_beta_syringegun( "tf_beta_syringegun" );
+	if ( TFGameRules()->IsBetaActive() && tf_beta_syringegun.GetBool() )
 	{
-		bool bShouldBoost = false;
-		float flClassResourceLevelMod = 1.0f;
-		CALL_ATTRIB_HOOK_FLOAT_ON_OTHER(m_pTFPlayer->GetActiveTFWeapon(), flClassResourceLevelMod, mult_player_movespeed_resource_level);
-		if (flClassResourceLevelMod != 1.0f)
+		if ( pWpn && pWpn->GetWeaponID() == TF_WEAPON_SYRINGEGUN_MEDIC )
 		{
-			bShouldBoost = true;
-		}
-		if (bShouldBoost)
-		{
-			CWeaponMedigun* pMedigun = dynamic_cast<CWeaponMedigun*>(m_pTFPlayer->Weapon_OwnsThisID(TF_WEAPON_MEDIGUN));
-			if (pMedigun)
+			bool bShouldBoost = false;
+			float flClassResourceLevelMod = 1.0f;
+			CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( m_pTFPlayer->GetActiveTFWeapon(), flClassResourceLevelMod, mult_player_movespeed_resource_level );
+			if ( flClassResourceLevelMod != 1.0f )
 			{
-				flJumpMod *= RemapValClamped(pMedigun->GetChargeLevel(), 0.f, 1.f, 1.f, 1.2f);
+				bShouldBoost = true;
+			}
+			if ( bShouldBoost )
+			{
+				CWeaponMedigun* pMedigun = dynamic_cast<CWeaponMedigun*>( m_pTFPlayer->Weapon_OwnsThisID( TF_WEAPON_MEDIGUN ) );
+				if ( pMedigun )
+				{
+					flJumpMod *= RemapValClamped( pMedigun->GetChargeLevel(), 0.f, 1.f, 1.f, 1.2f );
+				}
 			}
 		}
 	}
-#endif
 /*
 #ifdef STAGING_ONLY
 	if ( m_pTFPlayer->m_Shared.InCond( TF_COND_SPACE_GRAVITY ) )
@@ -2256,6 +2330,12 @@ float CTFGameMovement::GetAirSpeedCap( void )
 	{
 		float flCap = BaseClass::GetAirSpeedCap();
 
+		float flRefMs = tf_movement_aircontrol_ref_ms.GetFloat();
+		if ( flRefMs > 0.0f && GAMEMOVEMENT_NONSUB_FRAMETIME > 0.0f )
+		{
+			flCap *= ( GAMEMOVEMENT_NONSUB_FRAMETIME / ( flRefMs * 0.001f ) );
+		}
+
 /*
 #ifdef STAGING_ONLY
 		if ( m_pTFPlayer->m_Shared.InCond( TF_COND_SPACE_GRAVITY ) )
@@ -2380,7 +2460,92 @@ void CTFGameMovement::AirMove( void )
 	}
 #endif
 */
-	AirAccelerate( wishdir, wishspeed, flAirAccel );
+	if ( TFGameRules() && TFGameRules()->IsBetaActive() && m_pTFPlayer->m_Shared.InCond( TF_COND_PARACHUTE_ACTIVE ) )
+	{
+		// Wingsuit-style Momentum Redirection
+		float flSpeedXY = mv->m_vecVelocity.Length2D();
+		float flDot = 0.0f;
+
+		if ( flSpeedXY > 0.0f && wishspeed > 0.0f )
+		{
+			Vector vecCurrentXY = mv->m_vecVelocity;
+			vecCurrentXY.z = 0;
+			VectorNormalize( vecCurrentXY );
+
+			flDot = DotProduct( vecCurrentXY, wishdir );
+
+			float flViewFwdDot = DotProduct( vecCurrentXY, forward );
+			float flViewRightDot = DotProduct( vecCurrentXY, right );
+
+			// sus out air strafing, and then apply forward move. this makes it easier for players who are used to classic air movement.
+			if ( flViewFwdDot > 0.0f && (flViewRightDot * mv->m_flSideMove) < -0.01f && fabs(mv->m_flForwardMove) < 0.1f && fabs(mv->m_flSideMove) > 0.1f )
+			{
+				mv->m_flForwardMove = fabs(mv->m_flSideMove);
+
+				for (int j = 0 ; j < 2 ; j++)
+					wishvel[j] = forward[j]*mv->m_flForwardMove + right[j]*mv->m_flSideMove;
+				wishvel[2] = 0;
+				
+				VectorCopy(wishvel, wishdir);
+				wishspeed = VectorNormalize(wishdir);
+
+				flDot = DotProduct( vecCurrentXY, wishdir );
+			}
+
+			if ( flDot < 0.0f && mv->m_flForwardMove < -0.1f )
+			{
+				// Braking component
+				float flDecel = 800.0f * GAMEMOVEMENT_FRAMETIME * -flDot;
+				flSpeedXY -= flDecel;
+				if ( flSpeedXY < 0.0f )
+					flSpeedXY = 0.0f;
+
+				Vector vecSteerDir = wishdir - vecCurrentXY * flDot;
+				if ( vecSteerDir.LengthSqr() > 0.001f )
+				{
+					VectorNormalize( vecSteerDir );
+					float flTurnRate = tf_parachute_steering_tightness.GetFloat();
+					Vector vecNewDir = vecCurrentXY + ( vecSteerDir - vecCurrentXY ) * (flTurnRate * GAMEMOVEMENT_FRAMETIME);
+					VectorNormalize( vecNewDir );
+					
+					mv->m_vecVelocity.x = vecNewDir.x * flSpeedXY;
+					mv->m_vecVelocity.y = vecNewDir.y * flSpeedXY;
+				}
+				else
+				{
+					// Purely backwards, no steering
+					mv->m_vecVelocity.x = vecCurrentXY.x * flSpeedXY;
+					mv->m_vecVelocity.y = vecCurrentXY.y * flSpeedXY;
+				}
+			}
+			else
+			{
+				// Normal forward/sideways steering
+				float flTurnRate = tf_parachute_steering_tightness.GetFloat();
+				Vector vecNewDir = vecCurrentXY + ( wishdir - vecCurrentXY ) * (flTurnRate * GAMEMOVEMENT_FRAMETIME);
+				VectorNormalize( vecNewDir );
+				
+				mv->m_vecVelocity.x = vecNewDir.x * flSpeedXY;
+				mv->m_vecVelocity.y = vecNewDir.y * flSpeedXY;
+			}
+		}
+
+		// Allow base acceleration so they can speed up if below max speed
+		// Only accelerate in the wishdir if we are not actively air-braking, 
+		// or if we are air-braking but speed is very low.
+		if ( flSpeedXY < mv->m_flMaxSpeed && ( flDot >= 0.0f || flSpeedXY < 5.0f ) )
+		{
+			float flDiff = mv->m_flMaxSpeed - flSpeedXY;
+			float flAccel = 800.0f * GAMEMOVEMENT_FRAMETIME;
+			flAccel = Min( flAccel, flDiff );
+			mv->m_vecVelocity.x += wishdir.x * flAccel;
+			mv->m_vecVelocity.y += wishdir.y * flAccel;
+		}
+	}
+	else
+	{
+		AirAccelerate( wishdir, wishspeed, flAirAccel );
+	}
 
 	float flForwardPull = m_pTFPlayer->GetMovementForwardPull();
 
@@ -2881,18 +3046,64 @@ void CTFGameMovement::FullWalkMove()
 {
 	if ( !InWater() ) 
 	{
-		if ( m_pTFPlayer->m_Shared.InCond( TF_COND_PARACHUTE_ACTIVE ) && mv->m_vecVelocity[2] < 0 )
+		if ( m_pTFPlayer->m_Shared.InCond( TF_COND_PARACHUTE_ACTIVE ) )
 		{
-			mv->m_vecVelocity[2] = Max( mv->m_vecVelocity[2], m_pTFPlayer->m_Shared.InCond( TF_COND_BURNING ) && !m_pTFPlayer->IsPlayerClass( TF_CLASS_PYRO ) ? tf_parachute_maxspeed_onfire_z.GetFloat() : tf_parachute_maxspeed_z.GetFloat() );
-			float flDrag = tf_parachute_maxspeed_xy.GetFloat();
-			// Instead of clamping, we'll dampen
-			float flSpeedX = abs( mv->m_vecVelocity[0] );
-			float flSpeedY = abs( mv->m_vecVelocity[1] );
-			float flReductionX = flSpeedX > flDrag ? ( flSpeedX - flDrag ) / 3.0f - 10.0f : 0;
-			float flReductionY = flSpeedY > flDrag ? ( flSpeedY - flDrag ) / 3.0f - 10.0f : 0;
+			if ( TFGameRules() && TFGameRules()->IsBetaActive() )
+			{
+				float flMaxZ = m_pTFPlayer->m_Shared.InCond( TF_COND_BURNING ) && !m_pTFPlayer->IsPlayerClass( TF_CLASS_PYRO ) ? tf_parachute_maxspeed_onfire_z.GetFloat() : tf_parachute_maxspeed_z.GetFloat();
+				
+				// Simulate air drag: ease into the max Z speed over ~0.5s instead of instant snapping
+				if ( mv->m_vecVelocity[2] < flMaxZ )
+				{
+					float flDiff = flMaxZ - mv->m_vecVelocity[2];
+					// Add an upward acceleration that overcomes gravity and slows the player down smoothly
+					// Using 1.5f for a gentler swoop/dip before stabilizing
+					float flUpwardAccel = GetActualGravity( player ) + (flDiff * 1.5f);
+					mv->m_vecVelocity[2] += flUpwardAccel * GAMEMOVEMENT_FRAMETIME;
+					if ( mv->m_vecVelocity[2] > flMaxZ )
+						mv->m_vecVelocity[2] = flMaxZ;
+				}
 
-			mv->m_vecVelocity[0] = Clamp( mv->m_vecVelocity[0], -flDrag - flReductionX, flDrag + flReductionX );
-			mv->m_vecVelocity[1] = Clamp( mv->m_vecVelocity[1], -flDrag - flReductionY, flDrag + flReductionY );
+				// Sailing / Dynamic Lift mechanic: convert horizontal speed into upward lift
+				float flSpeedXY = mv->m_vecVelocity.Length2D();
+				float flDrag = tf_parachute_maxspeed_xy.GetFloat();
+
+				if ( flSpeedXY > flDrag )
+				{
+					float flExcess = flSpeedXY - flDrag;
+					
+					// Lift force proportional to excess horizontal speed
+					float flLift = flExcess * 0.5f; 
+					mv->m_vecVelocity[2] += flLift * GAMEMOVEMENT_FRAMETIME; 
+
+					// Reduced XY drag to preserve momentum for gliding
+					float flDragFactor = 0.5f; 
+					float flDecel = flExcess * flDragFactor * GAMEMOVEMENT_FRAMETIME;
+					flDecel = Min( flDecel, flExcess );
+
+					// Reduce XY velocity by flDecel
+					float flNewSpeedXY = flSpeedXY - flDecel;
+					float flScale = flNewSpeedXY / flSpeedXY;
+					mv->m_vecVelocity[0] *= flScale;
+					mv->m_vecVelocity[1] *= flScale;
+				}
+			}
+			else
+			{
+				if ( mv->m_vecVelocity[2] < 0 )
+				{
+					mv->m_vecVelocity[2] = Max( mv->m_vecVelocity[2], m_pTFPlayer->m_Shared.InCond( TF_COND_BURNING ) && !m_pTFPlayer->IsPlayerClass( TF_CLASS_PYRO ) ? tf_parachute_maxspeed_onfire_z.GetFloat() : tf_parachute_maxspeed_z.GetFloat() );
+					float flDrag = tf_parachute_maxspeed_xy.GetFloat();
+					// Instead of clamping, we'll dampen
+					float flSpeedX = abs( mv->m_vecVelocity[0] );
+					float flSpeedY = abs( mv->m_vecVelocity[1] );
+					float flReductionX = flSpeedX > flDrag ? ( flSpeedX - flDrag ) / 3.0f - 10.0f : 0;
+					float flReductionY = flSpeedY > flDrag ? ( flSpeedY - flDrag ) / 3.0f - 10.0f : 0;
+
+					mv->m_vecVelocity[0] = Clamp( mv->m_vecVelocity[0], -flDrag - flReductionX, flDrag + flReductionX );
+					mv->m_vecVelocity[1] = Clamp( mv->m_vecVelocity[1], -flDrag - flReductionY, flDrag + flReductionY );
+				}
+			}
 		}
 
 		StartGravity();
@@ -3215,13 +3426,15 @@ void CTFGameMovement::SetGroundEntity( trace_t *pm )
 		m_pTFPlayer->m_Shared.SetAirDash( 0 );
 		m_pTFPlayer->m_Shared.SetAirDucked( 0 );
 
-#if defined(MCOMS_BALANCE_PACK)
-		// upon landing on the ground, remove the soda popper buff.
-		if ( m_pTFPlayer->m_Shared.IsHypeBuffed() && m_pTFPlayer->Weapon_OwnsThisID(TF_WEAPON_SODA_POPPER) )
+		static ConVarRef tf_beta_sodapopper( "tf_beta_sodapopper" );
+		if ( TFGameRules()->IsBetaActive() && tf_beta_sodapopper.GetBool() )
 		{
-			m_pTFPlayer->m_Shared.StopScoutHypeDrain();
+			// upon landing on the ground, remove the soda popper buff.
+			if ( m_pTFPlayer->m_Shared.IsHypeBuffed() && m_pTFPlayer->Weapon_OwnsThisID( TF_WEAPON_SODA_POPPER ) )
+			{
+				m_pTFPlayer->m_Shared.StopScoutHypeDrain();
+			}
 		}
-#endif
 
 		if ( m_pTFPlayer->m_Shared.InCond( TF_COND_GRAPPLINGHOOK_SAFEFALL ) )
 		{

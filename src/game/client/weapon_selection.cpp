@@ -9,6 +9,7 @@
 #include "hud_macros.h"
 #include "history_resource.h"
 #include "menu.h"
+#include "tf_hud_menu_voice_selection.h"
 #include "in_buttons.h"
 #include <KeyValues.h>
 #include "filesystem.h"
@@ -172,7 +173,7 @@ void CBaseHudWeaponSelection::ProcessInput()
 			{
 				// Swallow the button
 				gHUD.m_iKeyBits &= ~IN_ATTACK;
-				input->ClearInputButton( IN_ATTACK );
+				::input->ClearInputButton( IN_ATTACK );
 			}
 
 			engine->ClientCmd( "cancelselect\n" );
@@ -191,8 +192,8 @@ void CBaseHudWeaponSelection::ProcessInput()
 			{
 				// Swallow the button
 				gHUD.m_iKeyBits &= ~(IN_ATTACK | IN_ATTACK2);
-				input->ClearInputButton( IN_ATTACK );
-				input->ClearInputButton( IN_ATTACK2 );
+				::input->ClearInputButton( IN_ATTACK );
+				::input->ClearInputButton( IN_ATTACK2 );
 			}
 
 			// select weapon
@@ -414,6 +415,15 @@ bool CBaseHudWeaponSelection::IsHudMenuTakingInput()
 //-----------------------------------------------------------------------------
 bool CBaseHudWeaponSelection::HandleHudMenuInput( int iSlot )
 {
+#if defined( TF_CLIENT_DLL )
+	CHudMenuVoiceSelection* pMenu = ( CHudMenuVoiceSelection* )gHUD.FindElement( "CHudMenuVoiceSelection" );
+	if ( pMenu && pMenu->IsMenuOpen() )
+	{
+		pMenu->SelectVoiceCommand( iSlot );
+		return true;
+	}
+#endif
+	
 	CHudMenu *pHudMenu = GET_HUDELEMENT( CHudMenu );
 	if ( !pHudMenu || !pHudMenu->IsMenuOpen() )
 		return false;
@@ -542,7 +552,7 @@ void CBaseHudWeaponSelection::SwitchToLastWeapon( void )
 	if ( !player )
 		return;
 
-	input->MakeWeaponSelection( player->GetLastWeapon() );
+	::input->MakeWeaponSelection( player->GetLastWeapon() );
 }
 
 //-----------------------------------------------------------------------------
@@ -552,7 +562,7 @@ void CBaseHudWeaponSelection::SetWeaponSelected( void )
 {
 	Assert( GetSelectedWeapon() );
 	// Mark selection so that it's placed into next CUserCmd created
-	input->MakeWeaponSelection( GetSelectedWeapon() );
+	::input->MakeWeaponSelection( GetSelectedWeapon() );
 }
 
 

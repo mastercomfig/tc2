@@ -107,8 +107,6 @@
 ConVar sv_showimpacts("sv_showimpacts", "0", FCVAR_CHEAT | FCVAR_REPLICATED, "Shows client (red) and server (blue) bullet impact point");
 
 static ConVar tf_demoman_charge_frametime_scaling( "tf_demoman_charge_frametime_scaling", "1", FCVAR_REPLICATED | FCVAR_CHEAT, "When enabled, scale yaw limiting based on client performance (frametime)." );
-static const float YAW_CAP_SCALE_MIN = 0.2f;
-static const float YAW_CAP_SCALE_MAX = 2.f;
 
 #ifdef TF2_OG
 #define DEFAULT_TF_DAMAGE_CRITMOD_DAMAGE			"1600"
@@ -137,14 +135,14 @@ ConVar tf_halloween_kart_boost_duration( "tf_halloween_kart_boost_duration", "1.
 
 ConVar tf_scout_air_dash_count( "tf_scout_air_dash_count", "1", FCVAR_REPLICATED | FCVAR_CHEAT | FCVAR_DEVELOPMENTONLY );
 
-#if defined(MCOMS_BALANCE_PACK)
-#define DEFAULT_SPY_INVIS_TIME "0.7"
-#else
 #define DEFAULT_SPY_INVIS_TIME "1.0"
-#endif
+
+ConVar tf_beta_spy_decloak( "tf_beta_spy_decloak", "0", FCVAR_REPLICATED );
 
 ConVar tf_spy_invis_time( "tf_spy_invis_time", DEFAULT_SPY_INVIS_TIME, FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "Transition time in and out of spy invisibility", true, 0.1, true, 5.0 );
 ConVar tf_spy_invis_unstealth_time( "tf_spy_invis_unstealth_time", "2.0", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "Transition time in and out of spy invisibility", true, 0.1, true, 5.0 );
+
+#define TF_SPY_INVIS_TIME ( TFGameRules()->IsBetaActive() && tf_beta_spy_decloak.GetBool() ? 0.7f : tf_spy_invis_time.GetFloat() )
 
 ConVar tf_spy_max_cloaked_speed( "tf_spy_max_cloaked_speed", "999", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED );	// no cap
 ConVar tf_whip_speed_increase( "tf_whip_speed_increase", "105", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED );
@@ -198,14 +196,11 @@ ConVar tf_useparticletracers( "tf_useparticletracers", "1", FCVAR_DEVELOPMENTONL
 ConVar tf_spy_cloak_consume_rate( "tf_spy_cloak_consume_rate", "10.0", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "cloak to use per second while cloaked, from 100 max )" );	// 10 seconds of invis
 ConVar tf_spy_cloak_regen_rate( "tf_spy_cloak_regen_rate", "3.3", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "cloak to regen per second, up to 100 max" );		// 30 seconds to full charge
 
-#if defined(MCOMS_BALANCE_PACK)
-#define DEFAULT_SPY_CLOAK_NO_ATTACK_TIME "1.4"
-#else
 #define DEFAULT_SPY_CLOAK_NO_ATTACK_TIME "2.0"
-#endif
 
 ConVar tf_spy_cloak_no_attack_time( "tf_spy_cloak_no_attack_time", DEFAULT_SPY_CLOAK_NO_ATTACK_TIME, FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "time after uncloaking that the spy is prohibited from attacking" );
 
+#define TF_SPY_CLOAK_NO_ATTACK_TIME ( TFGameRules()->IsBetaActive() && tf_beta_spy_decloak.GetBool() ? 1.4f : tf_spy_cloak_no_attack_time.GetFloat() )
 
 ConVar tf_tournament_hide_domination_icons( "tf_tournament_hide_domination_icons", "0", FCVAR_REPLICATED, "Tournament mode server convar that forces clients to not display the domination icons above players dominating them." );
 ConVar tf_damage_disablespread( "tf_damage_disablespread", "1", FCVAR_REPLICATED | FCVAR_NOTIFY, "Toggles the random damage spread applied to all player damage." );
@@ -214,8 +209,15 @@ ConVar tf_scout_energydrink_regen_rate( "tf_scout_energydrink_regen_rate", "3.3"
 ConVar tf_scout_energydrink_consume_rate( "tf_scout_energydrink_consume_rate", "12.5", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "energy drink to use per second while boosted, from 100 max" );
 ConVar tf_scout_energydrink_activation( "tf_scout_energydrink_activation", "0.0", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "how long it takes for the energy buff to become active" );
 
-ConVar tf_demoman_charge_regen_rate( "tf_demoman_charge_regen_rate", "8.3", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "" );
-ConVar tf_demoman_charge_drain_time( "tf_demoman_charge_drain_time", "1.5", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED, "" );
+ConVar tf_demoman_charge_regen_rate( "tf_demoman_charge_regen_rate", "8.3", FCVAR_REPLICATED, "" );
+ConVar tf_demoman_charge_drain_time( "tf_demoman_charge_drain_time", "1.5", FCVAR_REPLICATED, "" );
+
+ConVar tf_demoman_charge_steering_cap( "tf_demoman_charge_steering_cap", "0.45", FCVAR_REPLICATED, "The base turn rate in degrees during charges" );
+ConVar tf_demoman_charge_steering_camera_lock( "tf_demoman_charge_steering_camera_lock", "0.8", FCVAR_REPLICATED, "0.0: Free camera, 1.0: Camera locked to charge direction" );
+
+#if defined( CLIENT_DLL )
+ConVar tf_demoman_charge_steering_legacy( "tf_demoman_charge_steering_legacy", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE | FCVAR_USERINFO, "If set to 1, re-enables the legacy feeling of physically steering the camera during a shield charge." );
+#endif
 
 // STAGING_SPY
 ConVar tf_feign_death_duration( "tf_feign_death_duration", "3.0", FCVAR_REPLICATED | FCVAR_DEVELOPMENTONLY | FCVAR_CHEAT, "Time that feign death buffs last." );
@@ -423,6 +425,7 @@ BEGIN_RECV_TABLE_NOBASE( CTFPlayerShared, DT_TFPlayerShared )
 	RecvPropInt( RECVINFO( m_iItemFindBonus ) ),
 	RecvPropBool( RECVINFO( m_bShieldEquipped ) ),
 	RecvPropBool( RECVINFO( m_bParachuteEquipped ) ),
+	RecvPropTime( RECVINFO( m_flParachuteNextDeployTime ) ),
 	RecvPropInt( RECVINFO( m_iNextMeleeCrit ) ),
 	RecvPropInt( RECVINFO( m_iDecapitations ) ),
 	RecvPropInt( RECVINFO( m_iRevengeCrits ) ),
@@ -440,7 +443,8 @@ BEGIN_RECV_TABLE_NOBASE( CTFPlayerShared, DT_TFPlayerShared )
 	RecvPropFloat( RECVINFO( m_flHypeMeter) ),
 
 	// Demoman
-	RecvPropFloat( RECVINFO( m_flChargeMeter) ),
+	RecvPropFloat( RECVINFO( m_flChargeMeter ) ),
+	RecvPropFloat( RECVINFO( m_flChargeYaw ) ),
 
 	// Spy.
 	RecvPropTime( RECVINFO( m_flInvisChangeCompleteTime ) ),
@@ -491,6 +495,7 @@ END_RECV_TABLE()
 BEGIN_PREDICTION_DATA_NO_BASE( CTFPlayerShared )
 	DEFINE_PRED_FIELD( m_nPlayerState, FIELD_INTEGER, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_nPlayerCond, FIELD_INTEGER, FTYPEDESC_INSENDTABLE ),
+	DEFINE_PRED_FIELD( m_flParachuteNextDeployTime, FIELD_FLOAT, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_flCloakMeter, FIELD_FLOAT, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_flRageMeter, FIELD_FLOAT, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_bRageDraining, FIELD_BOOLEAN, FTYPEDESC_INSENDTABLE ),
@@ -498,6 +503,7 @@ BEGIN_PREDICTION_DATA_NO_BASE( CTFPlayerShared )
 	DEFINE_PRED_FIELD( m_flEnergyDrinkMeter, FIELD_FLOAT, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_flHypeMeter, FIELD_FLOAT, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_flChargeMeter, FIELD_FLOAT, FTYPEDESC_INSENDTABLE ),
+	DEFINE_PRED_FIELD( m_flChargeYaw, FIELD_FLOAT, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_bJumping, FIELD_BOOLEAN, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_iAirDash, FIELD_INTEGER, FTYPEDESC_INSENDTABLE ),
 	DEFINE_PRED_FIELD( m_nAirDucked, FIELD_INTEGER, FTYPEDESC_INSENDTABLE ),
@@ -602,6 +608,7 @@ BEGIN_SEND_TABLE_NOBASE( CTFPlayerShared, DT_TFPlayerShared )
 	SendPropInt( SENDINFO( m_iItemFindBonus ) ),
 	SendPropBool( SENDINFO( m_bShieldEquipped ) ),
 	SendPropBool( SENDINFO( m_bParachuteEquipped ) ),
+	SendPropTime( SENDINFO( m_flParachuteNextDeployTime ) ),
 	SendPropInt( SENDINFO( m_iNextMeleeCrit ) ),
 	SendPropInt( SENDINFO( m_iDecapitations ), 8, SPROP_UNSIGNED ),
 	SendPropInt( SENDINFO( m_iRevengeCrits ), 7, SPROP_UNSIGNED ),
@@ -620,6 +627,7 @@ BEGIN_SEND_TABLE_NOBASE( CTFPlayerShared, DT_TFPlayerShared )
 
 	// Demoman
 	SendPropFloat( SENDINFO( m_flChargeMeter ), 8, SPROP_NOSCALE, 0.0, 100.0 ),
+	SendPropFloat( SENDINFO( m_flChargeYaw ), 0, SPROP_NOSCALE | SPROP_CHANGES_OFTEN ),
 
 	// Spy
 	SendPropTime( SENDINFO( m_flInvisChangeCompleteTime ) ),
@@ -751,11 +759,9 @@ bool CTFPlayer::IsAllowedToTaunt( void )
 	if ( ShouldStopTaunting() )
 		return false;
 
-#if !defined(MCOMS_BALANCE_PACK)
 	// Check to see if we are on the ground.
-	if ( GetGroundEntity() == NULL && !m_Shared.InCond( TF_COND_HALLOWEEN_KART ) )
+	if ( !TFGameRules()->IsBetaActive() && GetGroundEntity() == NULL && !m_Shared.InCond( TF_COND_HALLOWEEN_KART ) )
 		return false;
-#endif
 
 	CTFWeaponBase *pActiveWeapon = m_Shared.GetActiveTFWeapon();
 	if ( pActiveWeapon )
@@ -837,6 +843,13 @@ CTFPlayerShared::CTFPlayerShared()
 	{
 		m_hItemForLoadoutSlot[i] = NULL;
 	}
+#ifdef CLIENT_DLL
+	m_iCachedClass = -1;
+	for ( int i = 0; i < MAX_WEAPONS; i++ )
+	{
+		m_hCachedWeapons[i] = CBaseHandle();
+	}
+#endif
 	m_iAirDash = 0;
 	m_nAirDucked = 0;
 	m_flDuckTimer = 0.0f;
@@ -892,6 +905,7 @@ CTFPlayerShared::CTFPlayerShared()
 	m_iNextMeleeCrit = 0;
 
 	m_bParachuteEquipped = false;
+	m_flParachuteNextDeployTime = 0.0f;
 
 	m_iDecapitations = m_iOldDecapitations = 0;
 	m_iOldKillStreak = 0;
@@ -1003,6 +1017,7 @@ void CTFPlayerShared::Init( CTFPlayer *pPlayer )
 	m_iNextMeleeCrit = 0;
 
 	m_bParachuteEquipped = false;
+	m_flParachuteNextDeployTime = 0.0f;
 
 	m_iDecapitations = m_iOldDecapitations = 0;
 	m_iOldKillStreak = 0;
@@ -1044,14 +1059,31 @@ void CTFPlayerShared::Spawn( void )
 	if ( m_bCarryingObject )
 	{
 		CBaseObject* pObj = GetCarriedObject();
-		if ( pObj )
+		if ( pObj && !pObj->IsDying() && !m_pOuter->m_bSwitchedClass )
 		{
-			pObj->DetonateObject();
+			// Force switch back to haulin'!
+			CTFWeaponBuilder *pBuilder = dynamic_cast<CTFWeaponBuilder*>( m_pOuter->Weapon_OwnsThisID( TF_WEAPON_BUILDER ) );
+			if ( pBuilder )
+			{
+				m_pOuter->Weapon_Switch( pBuilder );
+			}
+		}
+		else
+		{
+			if ( pObj )
+			{
+				pObj->DetonateObject();
+			}
+
+			m_bCarryingObject = false;
+			m_hCarriedObject = NULL;
 		}
 	}
-
-	m_bCarryingObject = false;
-	m_hCarriedObject = NULL;
+	else
+	{
+		m_bCarryingObject = false;
+		m_hCarriedObject = NULL;
+	}
 
 	m_flRadiusHealCheckTime = 0;
 	m_flKingRuneBuffCheckTime = 0.f;
@@ -1502,6 +1534,8 @@ void CTFPlayerShared::OnDataChanged( void )
 {
 	m_ConditionList.OnDataChanged( m_pOuter );
 
+	m_bLoadoutSlotCacheDirty = true;
+
 	if ( m_iOldMovementStunParity != m_iMovementStunParity )
 	{
 		m_flStunFade = gpGlobals->curtime + m_flMovementStunTime;
@@ -1786,7 +1820,9 @@ void CTFPlayerShared::OnConditionAdded( ETFCond eCond )
 		OnAddMadMilk();
 		break;
 
-	case TF_COND_SPEED_BOOST:				OnAddSpeedBoost( false );		break;
+	case TF_COND_SPEED_BOOST:
+		OnAddSpeedBoost( false );
+		break;
 
 	case TF_COND_SAPPED:
 		OnAddSapped();
@@ -2115,8 +2151,9 @@ void CTFPlayerShared::OnConditionRemoved( ETFCond eCond )
 		OnRemoveTaunting();
 		break;
 
-	case TF_COND_SPEED_BOOST:					OnRemoveSpeedBoost( false );		break;
-		
+	case TF_COND_SPEED_BOOST:
+		OnRemoveSpeedBoost( false );
+		break;
 
 	case TF_COND_SAPPED:
 		OnRemoveSapped();
@@ -2499,6 +2536,22 @@ void CTFPlayerShared::ConditionGameRulesThink( void )
 
 		float flCurDisguiseOverheal = ( GetDisguiseMaxHealth() != 0 ) ? ( (float)GetDisguiseHealth() / (float)GetDisguiseMaxHealth() ) : ( flCurOverheal );
 
+		float flMegahealBonus = 1.0f;
+		if ( TFGameRules() && TFGameRules()->IsBetaActive() && InCond( TF_COND_MEGAHEAL ) )
+		{
+			for ( int i = 0; i < m_aHealers.Count(); i++ )
+			{
+				if ( m_aHealers[i].flOverhealBonus > flMegahealBonus )
+				{
+					flMegahealBonus = m_aHealers[i].flOverhealBonus;
+				}
+			}
+			if ( flMegahealBonus <= 1.0f )
+			{
+				flMegahealBonus = 1.25f; // Fallback
+			}
+		}
+
 		float fTotalHealAmount = 0.0f;
 		for ( int i = 0; i < m_aHealers.Count(); i++ )
 		{
@@ -2531,6 +2584,15 @@ void CTFPlayerShared::ConditionGameRulesThink( void )
 			}
 
 			float flOverhealBonus = 1.f + ( m_aHealers[i].flOverhealBonus - 1.f ) * flOverhealActiveMod;
+			
+			if ( flMegahealBonus > 1.0f )
+			{
+				float flMegaOverhealBonus = 1.f + ( flMegahealBonus - 1.f ) * flOverhealActiveMod;
+				if ( flMegaOverhealBonus > flOverhealBonus )
+				{
+					flOverhealBonus = flMegaOverhealBonus;
+				}
+			}
 
 			// Don't heal over the healer's overheal bonus
 			if ( flCurOverheal >= flOverhealBonus )
@@ -2556,7 +2618,14 @@ void CTFPlayerShared::ConditionGameRulesThink( void )
 			// Quick-Fix uber
 			if ( InCond( TF_COND_MEGAHEAL ) )
 			{
-				flHealAmountMult = 3.0f;
+				if ( TFGameRules() && TFGameRules()->IsBetaActive() )
+				{
+					flHealAmountMult = 2.0f;
+				}
+				else
+				{
+					flHealAmountMult = 3.0f;
+				}
 			}
 
 			flScale *= flHealAmountMult;
@@ -2568,6 +2637,10 @@ void CTFPlayerShared::ConditionGameRulesThink( void )
 				if ( bHealActual )
 				{
 					float flDispenserFraction = gpGlobals->frametime * m_aHealers[i].flAmount * flAttribModScale;
+					if ( TFGameRules() && TFGameRules()->IsBetaActive() )
+					{
+						flDispenserFraction *= flHealAmountMult;
+					}
 					m_flHealFraction += flDispenserFraction;
 
 					// track how much this healer has actually done so far
@@ -2766,11 +2839,9 @@ void CTFPlayerShared::ConditionGameRulesThink( void )
 			float flReduction = 2;	 // ( flReduction + 1 ) x faster reduction
 			FOR_EACH_VEC( m_PlayerBleeds, i )
 			{
-#if defined(MCOMS_BALANCE_PACK)
 				// sniper rifle bleeds cannot be healed away.
-				if ( m_PlayerBleeds[i].hBleedingWeapon && WeaponID_IsSniperRifle(m_PlayerBleeds[i].hBleedingWeapon->GetWeaponID()) )
+				if ( TFGameRules()->IsBetaActive() && m_PlayerBleeds[i].hBleedingWeapon && WeaponID_IsSniperRifle( m_PlayerBleeds[i].hBleedingWeapon->GetWeaponID() ) )
 					continue;
-#endif
 				m_PlayerBleeds[i].flBleedingRemoveTime -= flReduction * gpGlobals->frametime;
 			}
 		}
@@ -2794,7 +2865,7 @@ void CTFPlayerShared::ConditionGameRulesThink( void )
 		{
 			// Items exist that get us over max health, without ever being healed, in which case our m_flBestOverhealDecayMult will still be -1.
 			float flDrainMult = ( m_flBestOverhealDecayMult == -1.f ) ? 1.f : m_flBestOverhealDecayMult;
-			float flBoostMaxAmount = flOverheal - m_pOuter->GetMaxHealth();
+			float flBoostMaxAmount = Max( (float)m_pOuter->GetMaxHealth() * 0.5f, flOverheal - m_pOuter->GetMaxHealth() );
 			float flDrain = flBoostMaxAmount / (tf_boost_drain_time.GetFloat() * flDrainMult);
 			m_flHealFraction += (gpGlobals->frametime * flDrain);
 
@@ -3050,6 +3121,27 @@ void CTFPlayerShared::ConditionGameRulesThink( void )
 				CTakeDamageInfo info( m_hBurnAttacker, m_hBurnAttacker, m_hBurnWeapon, flBurnDamage, DMG_BURN | DMG_PREVENT_PHYSICS_FORCE, nKillType );
 				m_pOuter->TakeDamage( info );
 
+				CTFPlayer *pTFAttacker = m_hBurnAttacker.Get();
+				if ( TFGameRules() && TFGameRules()->IsBetaActive() && pTFAttacker && pTFAttacker != m_pOuter )
+				{
+					CTFWeaponBase *pActiveWeapon = pTFAttacker->GetActiveTFWeapon();
+					if ( pActiveWeapon && pActiveWeapon->GetWeaponID() == TF_WEAPON_FIREAXE )
+					{
+						int iAddBurningDamageType = 0;
+						CALL_ATTRIB_HOOK_INT_ON_OTHER( pActiveWeapon, iAddBurningDamageType, set_dmgtype_ignite );
+						if ( iAddBurningDamageType == 1 )
+						{
+							float flMaxOverhealHP = pTFAttacker->GetMaxHealth() * 1.5f;
+							float flCurrentHP = pTFAttacker->GetHealth();
+							if ( flCurrentHP < flMaxOverhealHP )
+							{
+								float flHealthToGive = Min( flBurnDamage, flMaxOverhealHP - flCurrentHP );
+								pTFAttacker->TakeHealth( flHealthToGive, DMG_IGNORE_MAXHEALTH );
+							}
+						}
+					}
+				}
+
 				// Give health to attacker if they are carrying the Vampire Powerup.
 				if ( TFGameRules() && TFGameRules()->IsPowerupMode() )  
 				{
@@ -3171,16 +3263,17 @@ void CTFPlayerShared::ConditionGameRulesThink( void )
 
 				int iKillType = bleed.nDmgType;
 
-#if defined(MCOMS_BALANCE_PACK)
-				const bool bIsHeadTrauma = bleed.hBleedingWeapon && WeaponID_IsSniperRifle(bleed.hBleedingWeapon->GetWeaponID());
-				if (bIsHeadTrauma && m_pOuter->GetHealth() <= bleed.nBleedDmg)
+				if ( TFGameRules()->IsBetaActive() )
 				{
-					// try decapitation.
-					iKillType = TF_DMG_CUSTOM_HEADSHOT_DECAPITATION;
-					// crit sound?
-					bleed.hBleedingWeapon->WeaponSound(BURST, 0.0f, true);
+					const bool bIsHeadTrauma = bleed.hBleedingWeapon && WeaponID_IsSniperRifle(bleed.hBleedingWeapon->GetWeaponID());
+					if (bIsHeadTrauma && m_pOuter->GetHealth() <= bleed.nBleedDmg)
+					{
+						// try decapitation.
+						iKillType = TF_DMG_CUSTOM_HEADSHOT_DECAPITATION;
+						// crit sound?
+						bleed.hBleedingWeapon->WeaponSound(BURST, 0.0f, true);
+					}
 				}
-#endif
 
 				CTakeDamageInfo info( bleed.hBleedingAttacker, bleed.hBleedingAttacker, bleed.hBleedingWeapon, bleed.nBleedDmg, DMG_SLASH, iKillType );
 				m_pOuter->TakeDamage( info );
@@ -3198,60 +3291,62 @@ void CTFPlayerShared::ConditionGameRulesThink( void )
 		}
 	}
 
-#if defined(MCOMS_BALANCE_PACK)
-	const int iJetCount = m_StuckJets.Count();
-	if ( iJetCount )
+	static ConVarRef tf_beta_diamondback( "tf_beta_diamondback" );
+	if ( TFGameRules()->IsBetaActive() && tf_beta_diamondback.GetBool() )
 	{
-		constexpr float JetBaseDamage = 15.0f;
-		constexpr float JetStackingIncrement = 0.05f;
-		const float Dmg = JetBaseDamage + JetBaseDamage * (iJetCount * JetStackingIncrement);
-		constexpr float BaseRadius = 146.0f * 3.0f / 7.0f;
-		const float Radius = BaseRadius * iJetCount;
-		FOR_EACH_VEC_BACK(m_StuckJets, i)
+		const int iJetCount = m_StuckJets.Count();
+		if ( iJetCount )
 		{
-			microjets_struct_t& jet = m_StuckJets[i];
-			if (TFGameRules() && TFGameRules()->IsTruceActive() && jet.hAttacker && jet.hAttacker->IsTruceValidForEnt())
+			constexpr float JetBaseDamage = 15.0f;
+			constexpr float JetStackingIncrement = 0.05f;
+			const float Dmg = JetBaseDamage + JetBaseDamage * (iJetCount * JetStackingIncrement);
+			constexpr float BaseRadius = 146.0f * 3.0f / 7.0f;
+			const float Radius = BaseRadius * iJetCount;
+			FOR_EACH_VEC_BACK(m_StuckJets, i)
 			{
-				m_StuckJets.FastRemove(i);
-			}
-			else if ((gpGlobals->curtime >= jet.m_flJetTime))
-			{
-				Vector explosion = m_pOuter->WorldSpaceCenter();
-
-				int dmgType = DMG_BLAST | DMG_HALF_FALLOFF;
-
-				CTakeDamageInfo info(jet.hAttacker, jet.hAttacker, jet.hWeapon, vec3_origin, explosion, Dmg, dmgType, 0, &explosion);
-				CTFRadiusDamageInfo radiusinfo(&info, explosion, Radius);
-				TFGameRules()->RadiusDamage(radiusinfo);
-
-				if (Radius >= 100.0f)
-				{
-					CPVSFilter filter(explosion);
-					TE_TFExplosion(filter, 0.0f, explosion, Vector(0, 0, 1), TF_WEAPON_GRENADE_PIPEBOMB, kInvalidEHandleExplosion, -1, SPECIAL1, INVALID_STRING_INDEX);
-				}
-
-				if (jet.iExplosionCount <= jet.iCurrentExplosion)
+				microjets_struct_t& jet = m_StuckJets[i];
+				if (TFGameRules() && TFGameRules()->IsTruceActive() && jet.hAttacker && jet.hAttacker->IsTruceValidForEnt())
 				{
 					m_StuckJets.FastRemove(i);
-					continue;
 				}
-
-				float flJetTime = TF_BASE_STUCK_JET_TIME / (1 << jet.iCurrentExplosion);
-				if (flJetTime < 0.075f)
+				else if ((gpGlobals->curtime >= jet.m_flJetTime))
 				{
-					flJetTime = 0.075f;
-				}
-				jet.m_flJetTime = gpGlobals->curtime + flJetTime; // ex. 0.5 / (1 ^ (2 * 1)) = 0.25
-				jet.iCurrentExplosion += 1;
+					Vector explosion = m_pOuter->WorldSpaceCenter();
 
-				// It's very possible we died from the take damage, which clears all our conditions
-				// and nukes m_StuckJets.  If that happens, bust out of this loop.
-				if (m_StuckJets.Count() == 0)
-					break;
+					int dmgType = DMG_BLAST | DMG_HALF_FALLOFF;
+
+					CTakeDamageInfo info(jet.hAttacker, jet.hAttacker, jet.hWeapon, vec3_origin, explosion, Dmg, dmgType, 0, &explosion);
+					CTFRadiusDamageInfo radiusinfo(&info, explosion, Radius);
+					TFGameRules()->RadiusDamage(radiusinfo);
+
+					if (Radius >= 100.0f)
+					{
+						CPVSFilter filter(explosion);
+						TE_TFExplosion(filter, 0.0f, explosion, Vector(0, 0, 1), TF_WEAPON_GRENADE_PIPEBOMB, kInvalidEHandleExplosion, -1, SPECIAL1, INVALID_STRING_INDEX);
+					}
+
+					if (jet.iExplosionCount <= jet.iCurrentExplosion)
+					{
+						m_StuckJets.FastRemove(i);
+						continue;
+					}
+
+					float flJetTime = TF_BASE_STUCK_JET_TIME / (1 << jet.iCurrentExplosion);
+					if (flJetTime < 0.075f)
+					{
+						flJetTime = 0.075f;
+					}
+					jet.m_flJetTime = gpGlobals->curtime + flJetTime; // ex. 0.5 / (1 ^ (2 * 1)) = 0.25
+					jet.iCurrentExplosion += 1;
+
+					// It's very possible we died from the take damage, which clears all our conditions
+					// and nukes m_StuckJets.  If that happens, bust out of this loop.
+					if (m_StuckJets.Count() == 0)
+						break;
+				}
 			}
 		}
 	}
-#endif
 
 	{
 		m_flSpyTranqBuffDuration = 0;
@@ -4191,6 +4286,12 @@ void CTFPlayerShared::FireClientTauntParticleEffects()
 //-----------------------------------------------------------------------------
 void CTFPlayerShared::OnAddTaunting( void )
 {
+	// TODO(mcoms): do we need to also store the weapon visibility state and restore it on taunt end?
+	if ( m_pOuter->GetActiveWeapon() )
+	{
+		m_pOuter->GetActiveWeapon()->SetWeaponVisible( true );
+	}
+
 	CTFWeaponBase *pWpn = m_pOuter->GetActiveTFWeapon();
 	if ( pWpn )
 	{
@@ -4300,9 +4401,12 @@ void CTFPlayerShared::OnRemoveTaunting( void )
 	m_pOuter->HandleWeaponSlotAfterTaunt();
 #else
 	CSteamID steamIDForPlayer;
-	m_pOuter->GetSteamID( &steamIDForPlayer );
-
-	int nMapDonationAmount = MapInfo_GetDonationAmount( steamIDForPlayer.GetAccountID(), engine->GetLevelName() );
+	int nMapDonationAmount = 0;
+	if ( !m_pOuter->IsABot() )
+	{
+		m_pOuter->GetSteamID( &steamIDForPlayer );
+		nMapDonationAmount = MapInfo_GetDonationAmount( steamIDForPlayer.GetAccountID(), engine->GetLevelName() );
+	}
 	m_pOuter->SetFootStamps( nMapDonationAmount );
 
 	if ( m_pOuter->m_pTauntEffect )
@@ -6320,17 +6424,9 @@ void CTFPlayerShared::EndCharge()
 //-----------------------------------------------------------------------------
 float CTFPlayerShared::CalculateChargeCap( void ) const
 {
-	float flCap = 0.45f;
+	float flCap = tf_demoman_charge_steering_cap.GetFloat();
 
 	CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( m_pOuter, flCap, charge_turn_control );
-
-	// Scale yaw cap based on frametime to prevent differences in turn effectiveness due to variable framerate (between clients mainly)
-	if ( tf_demoman_charge_frametime_scaling.GetBool() )
-	{
-		// There's probably something better to use here as a baseline, instead of TICK_INTERVAL
-		float flMod = RemapValClamped( gpGlobals->frametime, ( TICK_INTERVAL * YAW_CAP_SCALE_MIN ), ( TICK_INTERVAL * YAW_CAP_SCALE_MAX ), 0.25f, 2.f );
-		flCap *= flMod;
-	}
 
 	return flCap;
 }
@@ -7027,11 +7123,7 @@ void CTFPlayerShared::MakeBleed( CTFPlayer *pPlayer, CTFWeaponBase *pWeapon, flo
 	if ( !pPlayer && !pWeapon )
 		return;
 
-#if defined(MCOMS_BALANCE_PACK)
-	const bool bIsHeadTrauma = pWeapon && WeaponID_IsSniperRifle(pWeapon->GetWeaponID());
-#else
-	const bool bIsHeadTrauma = false;
-#endif
+	const bool bIsHeadTrauma = ( TFGameRules() && TFGameRules()->IsBetaActive() ) ? (pWeapon && WeaponID_IsSniperRifle(pWeapon->GetWeaponID())) : false;
 	const float flExpireTime = gpGlobals->curtime + flBleedingTime;
 
 	// See if this weapon has already applied a bleed and extend the time
@@ -7242,7 +7334,7 @@ void CTFPlayerShared::OnAddStealthed( void )
 	{
 		if ( !InCond( TF_COND_FEIGN_DEATH ) && !InCond( TF_COND_STEALTHED_USER_BUFF ) )
 		{
-			float flInvisTime = tf_spy_invis_time.GetFloat();
+			float flInvisTime = TF_SPY_INVIS_TIME;
 			CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( m_pOuter, flInvisTime, mult_cloak_rate );
 			m_flInvisChangeCompleteTime = gpGlobals->curtime + flInvisTime;
 		}
@@ -8226,7 +8318,7 @@ void CTFPlayerShared::FadeInvis( float fAdditionalRateScale )
 	else if ( ( nExpiringCondition != TF_COND_STEALTHED_USER_BUFF ) && !InCond( TF_COND_STEALTHED_USER_BUFF_FADING ) )
 	{
 		// next attack in some time
-		m_flStealthNoAttackExpire = gpGlobals->curtime + (tf_spy_cloak_no_attack_time.GetFloat() * flDecloakRateScale * fAdditionalRateScale);
+		m_flStealthNoAttackExpire = gpGlobals->curtime + (TF_SPY_CLOAK_NO_ATTACK_TIME * flDecloakRateScale * fAdditionalRateScale);
 	}
 
 	m_flInvisChangeCompleteTime = gpGlobals->curtime + flInvisFadeTime;
@@ -8580,6 +8672,8 @@ void CTFPlayerShared::CompleteDisguise( void )
 	m_pOuter->UpdateModel();
 	m_pOuter->ClearExpression();
 
+	RemoveDisguiseWeapon();
+
 	FindDisguiseTarget();
 
 	if ( GetDisguiseTarget() )
@@ -8788,8 +8882,25 @@ void CTFPlayerShared::DetermineDisguiseWeapon( bool bForcePrimary )
 			m_hDisguiseWeapon->m_iState = WEAPON_IS_ACTIVE;
 			m_hDisguiseWeapon->m_bDisguiseWeapon = true;
 			m_hDisguiseWeapon->SetContextThink( &CTFWeaponBase::DisguiseWeaponThink, gpGlobals->curtime + 0.5, "DisguiseWeaponThink" );
+			m_hDisguiseWeapon->RemoveExtraWearables();
 
-			m_hDisguiseWeapon->UpdateExtraWearables();
+			// Cap accumulated disguise wearables. Each disguise-weapon swap
+			// intentionally orphans the prior weapon's world extras (so banners
+			// etc. stay visible across swaps); skip recreation once we're at
+			// the cap so they can't grow unbounded under rapid cycling.
+			// fully cleaned up after disguise removal.
+			const int kMaxDisguiseWearables = 5;
+			int nDisguiseWearableCount = 0;
+			for ( int i = 0; i < m_pOuter->GetNumWearables(); ++i )
+			{
+				CTFWearable *pWearable = dynamic_cast< CTFWearable * >( m_pOuter->GetWearable( i ) );
+				if ( pWearable && pWearable->IsDisguiseWearable() )
+					nDisguiseWearableCount++;
+			}
+			if ( nDisguiseWearableCount < kMaxDisguiseWearables )
+			{
+				m_hDisguiseWeapon->UpdateExtraWearables();
+			}
 
 			// Ammo/clip state is displayed to attached medics
 			m_iDisguiseAmmo = 0;
@@ -11352,20 +11463,23 @@ float CTFPlayer::TeamFortress_CalculateMaxSpeed( bool bIgnoreSpecialAbility /*= 
 					bool bCharge = ( pMedigun->GetMedigunType() == MEDIGUN_QUICKFIX && pHealTarget->m_Shared.InCond( TF_COND_SHIELD_CHARGE ) );
 
 					const float flHealTargetMaxSpeed = ( bCharge ) ? tf_max_charge_speed.GetFloat() : pHealTarget->TeamFortress_CalculateMaxSpeed( true );
-#if defined(MCOMS_BALANCE_PACK)
-					const float flFlatHealSpeedBonus = maxfbspeed + flFlatHealSpeedAdd;
-					if (flHealTargetMaxSpeed > flFlatHealSpeedBonus)
+					if ( TFGameRules()->IsBetaActive() )
 					{
-						maxfbspeed = flHealTargetMaxSpeed;
+						const float flFlatHealSpeedBonus = maxfbspeed + flFlatHealSpeedAdd;
+						if (flHealTargetMaxSpeed > flFlatHealSpeedBonus)
+						{
+							maxfbspeed = flHealTargetMaxSpeed;
+						}
+						else
+						{
+							// boost to at least this flat heal speed bonus.
+							maxfbspeed = flFlatHealSpeedBonus;
+						}
 					}
 					else
 					{
-						// boost to at least this flat heal speed bonus.
-						maxfbspeed = flFlatHealSpeedBonus;
+						maxfbspeed = Max(maxfbspeed, flHealTargetMaxSpeed);
 					}
-#else
-					maxfbspeed = Max(maxfbspeed, flHealTargetMaxSpeed);
-#endif
 				}
 			}
 		}
@@ -11383,8 +11497,7 @@ float CTFPlayer::TeamFortress_CalculateMaxSpeed( bool bIgnoreSpecialAbility /*= 
 			}
 		}
 	}
-#if !defined(TF2_OG) && defined(MCOMS_BALANCE_PACK)
-	else
+	else if ( TFGameRules()->IsBetaActive() )
 	{
 		// Not Medic
 		if ( m_Shared.m_nNumHealers > 0 )
@@ -11398,7 +11511,6 @@ float CTFPlayer::TeamFortress_CalculateMaxSpeed( bool bIgnoreSpecialAbility /*= 
 			}
 		}
 	}
-#endif
 
 	float flClassResourceLevelMod = 1.f;
 	CALL_ATTRIB_HOOK_FLOAT_ON_OTHER( pWeapon, flClassResourceLevelMod, mult_player_movespeed_resource_level );
@@ -11929,24 +12041,27 @@ void CTFPlayerShared::HealthKitPickupEffects( int iHealthGiven /*= 0*/ )
 	// and sutures
 	if ( InCond( TF_COND_BLEEDING ) )
 	{
-#if defined(MCOMS_BALANCE_PACK)
 #ifdef GAME_DLL
-		FOR_EACH_VEC_BACK(m_PlayerBleeds, i)
+		if (( TFGameRules() && TFGameRules()->IsBetaActive() ))
 		{
-			// sniper rifles apply a critical head trauma bleed which cannot be removed. health kit will heal us, but won't completely patch us up.
-			const bleed_struct_t& bleed = m_PlayerBleeds[i];
-			if (bleed.hBleedingWeapon && WeaponID_IsSniperRifle(bleed.hBleedingWeapon->GetWeaponID()))
-				continue;
+			FOR_EACH_VEC_BACK(m_PlayerBleeds, i)
+			{
+				// sniper rifles apply a critical head trauma bleed which cannot be removed. health kit will heal us, but won't completely patch us up.
+				const bleed_struct_t& bleed = m_PlayerBleeds[i];
+				if ( bleed.hBleedingWeapon && WeaponID_IsSniperRifle( bleed.hBleedingWeapon->GetWeaponID() ) )
+					continue;
 
-			m_PlayerBleeds.FastRemove(i);
+				m_PlayerBleeds.FastRemove(i);
+			}
+			if ( !m_PlayerBleeds.Count() )
+			{
+				RemoveCond(TF_COND_BLEEDING);
+			}
 		}
-		if ( !m_PlayerBleeds.Count() )
+		else
 		{
 			RemoveCond(TF_COND_BLEEDING);
 		}
-#endif
-#else
-		RemoveCond(TF_COND_BLEEDING);
 #endif
 	}
 	// and cures plague
@@ -12319,6 +12434,58 @@ CBaseEntity *CTFPlayer::GetEntityForLoadoutSlot( int iLoadoutSlot, bool bForceCh
 	if ( iLoadoutSlot < 0 || iLoadoutSlot >= CLASS_LOADOUT_POSITION_COUNT )
 		return NULL;
 
+#ifdef CLIENT_DLL
+	// Check if our class, weapons, or wearables have changed since the last cache build
+	bool bClientDirty = false;
+	
+	int iClassIndex = GetPlayerClass()->GetClassIndex();
+	if ( m_Shared.m_iCachedClass != iClassIndex )
+	{
+		bClientDirty = true;
+	}
+	
+	if ( !bClientDirty )
+	{
+		for ( int i = 0; i < MAX_WEAPONS; i++ )
+		{
+			CBaseCombatWeapon *pWeapon = GetWeapon(i);
+			CBaseHandle hWeapon = pWeapon ? pWeapon->GetRefEHandle() : CBaseHandle();
+			if ( m_Shared.m_hCachedWeapons[i] != hWeapon )
+			{
+				bClientDirty = true;
+				break;
+			}
+		}
+	}
+	
+	if ( !bClientDirty )
+	{
+		int nWearables = GetNumWearables();
+		if ( m_Shared.m_hCachedWearables.Count() != nWearables )
+		{
+			bClientDirty = true;
+		}
+		else
+		{
+			for ( int i = 0; i < nWearables; i++ )
+			{
+				C_EconWearable *pWearable = GetWearable(i);
+				CBaseHandle hWearable = pWearable ? pWearable->GetRefEHandle() : CBaseHandle();
+				if ( m_Shared.m_hCachedWearables[i] != hWearable )
+				{
+					bClientDirty = true;
+					break;
+				}
+			}
+		}
+	}
+	
+	if ( bClientDirty )
+	{
+		m_Shared.m_bLoadoutSlotCacheDirty = true;
+	}
+#endif
+
 	if ( m_Shared.m_bLoadoutSlotCacheDirty )
 	{
 		for ( int i = 0; i < CLASS_LOADOUT_POSITION_COUNT; i++ )
@@ -12385,6 +12552,22 @@ CBaseEntity *CTFPlayer::GetEntityForLoadoutSlot( int iLoadoutSlot, bool bForceCh
 		}
 
 		m_Shared.m_bLoadoutSlotCacheDirty = false;
+
+#ifdef CLIENT_DLL
+		m_Shared.m_iCachedClass = GetPlayerClass()->GetClassIndex();
+		for ( int i = 0; i < MAX_WEAPONS; i++ )
+		{
+			CBaseCombatWeapon *pWeapon = GetWeapon(i);
+			m_Shared.m_hCachedWeapons[i] = pWeapon ? pWeapon->GetRefEHandle() : CBaseHandle();
+		}
+		m_Shared.m_hCachedWearables.Purge();
+		int nWearablesCount = GetNumWearables();
+		for ( int i = 0; i < nWearablesCount; i++ )
+		{
+			C_EconWearable *pWearable = GetWearable(i);
+			m_Shared.m_hCachedWearables.AddToTail( pWearable ? pWearable->GetRefEHandle() : CBaseHandle() );
+		}
+#endif
 	}
 
 	return CBaseEntity::Instance( m_Shared.m_hItemForLoadoutSlot[iLoadoutSlot] );
@@ -12676,30 +12859,34 @@ bool CTFPlayer::CanAttack( int iCanAttackFlags )
 	}
 
 	bool bCanAttackWhileCloaked = false;
-#if defined(MCOMS_BALANCE_PACK)
-	// L'Etranger can always attack while cloaked
-	int iAddCloakOnHit = 0;
-	CALL_ATTRIB_HOOK_INT_ON_OTHER(GetActiveWeapon(), iAddCloakOnHit, add_cloak_on_hit);
-	if (iAddCloakOnHit != 0)
+	static ConVarRef tf_beta_letranger( "tf_beta_letranger" );
+	if ( TFGameRules()->IsBetaActive() && tf_beta_letranger.GetBool() )
 	{
-		bCanAttackWhileCloaked = true;
+		// L'Etranger can always attack while cloaked
+		int iAddCloakOnHit = 0;
+		CALL_ATTRIB_HOOK_INT_ON_OTHER(GetActiveWeapon(), iAddCloakOnHit, add_cloak_on_hit);
+		if (iAddCloakOnHit != 0)
+		{
+			bCanAttackWhileCloaked = true;
+		}
 	}
-#endif
 
 	// the main spy cloak buff overrides the general user buff, we cannot benefit from it otherwise.
 	const bool bIsCloaked = m_Shared.InCond( TF_COND_STEALTHED );
 	const bool bCloakUserBuff = m_Shared.InCond( TF_COND_STEALTHED_USER_BUFF ) && !bIsCloaked;
 	// we can attack when decloaking if we're under the cloak user buff status, or if generally cloak allows for this while decloaking.
-	const bool bCanAttackWhenDecloaking = tf_spy_invis_unstealth_time.GetFloat() > tf_spy_cloak_no_attack_time.GetFloat() || bCloakUserBuff;
+	const bool bCanAttackWhenDecloaking = tf_spy_invis_unstealth_time.GetFloat() > TF_SPY_CLOAK_NO_ATTACK_TIME || bCloakUserBuff;
 	float flCurTime = gpGlobals->curtime;
-#if defined(MCOMS_BALANCE_PACK) && 0
-	// Can use the knife earlier in decloak than gun and sapper
-	// TODO: maybe let sapper do this too?
-	if (GetActiveTFWeapon() && GetActiveTFWeapon()->GetWeaponID() == TF_WEAPON_KNIFE)
+	static ConVarRef tf_beta_knife_early_decloak( "tf_beta_knife_early_decloak" );
+	if ( TFGameRules()->IsBetaActive() && tf_beta_knife_early_decloak.GetBool() )
 	{
-		flCurTime += 0.5f;
+		// Can use the knife earlier in decloak than gun and sapper
+		// TODO: maybe let sapper do this too?
+		if ( GetActiveTFWeapon() && GetActiveTFWeapon()->GetWeaponID() == TF_WEAPON_KNIFE )
+		{
+			flCurTime += 0.5f;
+		}
 	}
-#endif
 	// either the cloak no attack time has expired, or we're under the cloak user buff which allows us to attack whenever.
 	const bool bCanAttackStealthTime = m_Shared.GetStealthNoAttackExpireTime() <= flCurTime || bCloakUserBuff;
 	// if we can attack when decloaking, then just check the stealth no attack condition, otherwise, we also need to make sure we are not cloaked anymore.
@@ -13014,7 +13201,7 @@ bool CTFPlayer::CanPickupBuilding( CBaseObject *pPickupObject )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-bool CTFPlayer::TryToPickupBuilding()
+bool CTFPlayer::CanPickupBuildings()
 {
 	if ( m_Shared.IsCarryingObject() )
 		return false;
@@ -13043,13 +13230,28 @@ bool CTFPlayer::TryToPickupBuilding()
 	}
 #endif
 
+	CTFWeaponBase * pWeapon = GetActiveTFWeapon();
+	if ( pWeapon && ( pWeapon->GetWeaponID() == TF_WEAPON_LASER_POINTER || pWeapon->GetWeaponID() == TF_WEAPON_MECHANICAL_ARM ) )
+		return false;
+
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: 
+//-----------------------------------------------------------------------------
+bool CTFPlayer::TryToPickupBuilding()
+{
+	if ( !CanPickupBuildings() )
+		return false;
+
 	// Check to see if a building we own is in front of us.
 	Vector vecForward;
 	AngleVectors( EyeAngles(), &vecForward, NULL, NULL );
 
+	CTFWeaponBase* pWeapon = GetActiveTFWeapon();
 	int iPickUpRange = TF_BUILDING_PICKUP_RANGE;
 	int iIncreasedRangeCost = 0;
-	CTFWeaponBase * pWeapon = GetActiveTFWeapon();
 	CALL_ATTRIB_HOOK_INT_ON_OTHER( pWeapon, iIncreasedRangeCost, building_teleporting_pickup );
 	if ( iIncreasedRangeCost != 0 )
 	{
@@ -13360,14 +13562,18 @@ bool CTFPlayer::CanAirDash( void ) const
 
 	if ( m_Shared.InCond( TF_COND_SODAPOPPER_HYPE ) )
 	{
-#if defined(MCOMS_BALANCE_PACK)
-		return m_Shared.GetScoutHypeMeter() > 0.0f;
-#else
-		if ( m_Shared.GetAirDash() < 5 )
-			return true;
+		static ConVarRef tf_beta_sodapopper( "tf_beta_sodapopper" );
+		if ( TFGameRules()->IsBetaActive() && tf_beta_sodapopper.GetBool() )
+		{
+			return m_Shared.GetScoutHypeMeter() > 0.0f;
+		}
 		else
- 			return false;
-#endif
+		{
+			if ( m_Shared.GetAirDash() < 5 )
+				return true;
+			else
+				return false;
+		}
 	}
 
 	CTFWeaponBase *pTFActiveWeapon = GetActiveTFWeapon();
@@ -13615,9 +13821,7 @@ bool CTFPlayer::CanMoveDuringTaunt()
 
 	if ( m_Shared.InCond( TF_COND_TAUNTING ) || m_Shared.InCond( TF_COND_HALLOWEEN_THRILLER ) )
 	{
-#if defined(MCOMS_BALANCE_PACK)
-		return true;
-#endif
+		if ( TFGameRules()->IsBetaActive() ) return true;
 #ifdef GAME_DLL
 		if ( tf_allow_sliding_taunt.GetBool() )
 		{
@@ -14573,19 +14777,12 @@ void CTFPlayerShared::UpdateEnergyDrinkMeter( void )
 
 	if ( bIsLocalPlayer )
 	{
-#if defined(MCOMS_BALANCE_PACK)
-		const float flMinHypeBeforeStop = tf_consume_min.GetFloat();
-#else
-		constexpr float flMinHypeBeforeStop = 0.0f;
-#endif
+		const float flMinHypeBeforeStop = ( TFGameRules() && TFGameRules()->IsBetaActive() ) ? tf_consume_min.GetFloat() : 0.0f;
 		if ( IsHypeBuffed() && m_flHypeMeter > flMinHypeBeforeStop )
 		{
-#if defined(MCOMS_BALANCE_PACK)
-			const float flConsumeRate = tf_consume_base_rate.GetFloat();
-			m_fHypeConsumeRate += (tf_consume_sec_rate.GetFloat() + tf_consume_ter_rate.GetFloat() * m_fHypeConsumeRate) * gpGlobals->frametime;
-#else
-			constexpr float flConsumeRate = 1.0f;
-#endif
+			const float flConsumeRate = ( TFGameRules() && TFGameRules()->IsBetaActive() ) ? tf_consume_base_rate.GetFloat() : 1.0f;
+			if ( TFGameRules()->IsBetaActive() )
+				m_fHypeConsumeRate += (tf_consume_sec_rate.GetFloat() + tf_consume_ter_rate.GetFloat() * m_fHypeConsumeRate) * gpGlobals->frametime;
 			m_flHypeMeter -= gpGlobals->frametime * ( m_fHypeConsumeRate * flConsumeRate );
 
 			if ( m_flHypeMeter <= flMinHypeBeforeStop )
@@ -14640,10 +14837,8 @@ void CTFPlayerShared::UpdateEnergyDrinkMeter( void )
 
 void CTFPlayerShared::SetScoutHypeMeter( float val )
 {
-#if !defined(MCOMS_BALANCE_PACK)
-	if ( IsHypeBuffed() )
+	if ( !TFGameRules()->IsBetaActive() && IsHypeBuffed() )
 		return;
-#endif
 	const float flMax = IsHypeBuffed() ? 99.0f : 100.0f;
 
 	m_flHypeMeter = Min( val, flMax );
@@ -15356,25 +15551,28 @@ CTFWeaponBuilder *CTFPlayerSharedUtils::GetBuilderForObjectType( CTFPlayer *pTFP
 //-----------------------------------------------------------------------------
 // Purpose: Can player pick up this weapon?
 //-----------------------------------------------------------------------------
-bool CTFPlayer::CanPickupDroppedWeapon( const CTFDroppedWeapon *pWeapon )
+bool CTFPlayer::CanPickupDroppedWeapon( const CTFDroppedWeapon *pWeapon, bool bCheckCurrentState )
 {
 	if ( !pWeapon->GetItem()->IsValid() )
 		return false;
 
-	int iClass = GetPlayerClass()->GetClassIndex();
-	if ( iClass == TF_CLASS_SPY && ( m_Shared.InCond( TF_COND_DISGUISED ) || m_Shared.GetPercentInvisible() > 0 ) )
-		return false;
-
- 	if ( IsTaunting() )
- 		return false;
-
 	if ( !IsAlive() )
 		return false;
+
+	int iClass = GetPlayerClass()->GetClassIndex();
+	if ( bCheckCurrentState )
+	{
+		if ( iClass == TF_CLASS_SPY && ( m_Shared.InCond( TF_COND_DISGUISED ) || m_Shared.GetPercentInvisible() > 0 ) )
+			return false;
+
+		if ( IsTaunting() )
+			return false;
+	}
 
 	// There's a rare case that the player doesn't have an active weapon. This shouldn't happen. 
 	// If you hit this assert, figure out and fix WHY the player doesn't have a weapon.
 	Assert( GetActiveTFWeapon() );
-	if ( !GetActiveTFWeapon() || !GetActiveTFWeapon()->CanPickupOtherWeapon() )
+	if ( !GetActiveTFWeapon() || ( bCheckCurrentState && !GetActiveTFWeapon()->CanPickupOtherWeapon() ) )
 		return false;
 
 	int iItemSlot = pWeapon->GetItem()->GetStaticData()->GetLoadoutSlot( iClass );

@@ -3256,6 +3256,49 @@ bool CStatTrakDigitProxy::HelperOnBindGetStatTrakScore( void *pC_BaseEntity, int
 				}
 			}
 		}
+		else
+		{
+			CTFWeaponBase* pWeap = NULL;
+
+			// Check if it's an attachment for world model
+			C_TFWeaponAttachmentModel* pAttachment = dynamic_cast<C_TFWeaponAttachmentModel*>( pEntity );
+			if ( pAttachment )
+			{
+				// If we're dealing with a world model, Stat Clock will be it's child attachment
+				C_BaseEntity* pParent = pAttachment->GetMoveParent();
+				if ( pParent )
+				{
+					pWeap = dynamic_cast<CTFWeaponBase*>( pParent );
+				}
+			}
+
+			if ( pWeap )
+			{
+				CEconItemView* pItem = pWeap->GetAttributeContainer()->GetItem();
+				if ( pItem && pItem->FindAttribute( GetKillEaterAttr_Score( 0 ), &unScore ) )
+				{
+					*piScore = unScore;
+					bReturnValue = true;
+				}
+			}
+			else
+			{
+				// Are we dealing with a dropped weapon?
+				C_BaseEntity* pParent = pEntity->GetMoveParent();
+				CTFDroppedWeapon* pDroppedWeapon = dynamic_cast<CTFDroppedWeapon*>( pParent );
+
+				if ( pDroppedWeapon )
+				{
+					// We're able to extract item attributes from dropped weapons, including strange count
+					CEconItemView* pItem = pDroppedWeapon->GetItem();
+					if ( pItem && pItem->FindAttribute( GetKillEaterAttr_Score( 0 ), &unScore ) )
+					{
+						*piScore = unScore;
+						bReturnValue = true;
+					}
+				}
+			}
+		}
 	}
 	else
 	{
@@ -3929,6 +3972,8 @@ C_TFPlayer::C_TFPlayer() :
 	m_iIDEntIndex = 0;
 
 	AddVar( &m_angEyeAngles, &m_iv_angEyeAngles, LATCH_SIMULATION_VAR );
+
+	m_blinkTimer.Invalidate();
 
 	memset( m_pKartParticles, NULL, sizeof( m_pKartParticles ) );
 	memset( m_pKartSounds, NULL, sizeof( m_pKartSounds ) );
@@ -6244,7 +6289,7 @@ void C_TFPlayer::ClientThink()
 		//
 	    if ( m_afButtonPressed & IN_ATTACK3 )
 	    {
-		    engine->ClientCmd("voicemenu 1 8");
+		    engine->ClientCmd("voicemenu 0 8");
 	    }
 	}
 }
@@ -6324,6 +6369,8 @@ void C_TFPlayer::UpdateLookAt( void )
 
 	Vector vecLookAtTarget;
 
+	float flClosestDistSq = FLT_MAX;
+
 	if ( tf_clientsideeye_lookats.GetBool() && IsAlive() )
 	{
 		for( int iClient = 1; iClient <= gpGlobals->maxClients; ++iClient )
@@ -6351,12 +6398,18 @@ void C_TFPlayer::UpdateLookAt( void )
 			if ( flDistSq <= 1.0f )
 				continue;
 
-			vDir /= FastSqrt(flDistSq);
+			if ( flDistSq > flClosestDistSq )
+				continue;
+
+			flClosestDistSq = flDistSq;
+
+			vDir /= FastSqrt( flDistSq );
 
 			if ( DotProduct( vForward, vDir ) < 0.0f )
 				continue;
 
 			vecLookAtTarget = pEnt->EyePosition();
+			vecLookAtTarget.z -= 7.0f;
 			bFoundViewTarget = true;
 			break;
 		}
@@ -6365,20 +6418,18 @@ void C_TFPlayer::UpdateLookAt( void )
 	if ( bFoundViewTarget == false )
 	{
 		// no target, look forward
-		vecLookAtTarget = GetAbsOrigin() + vForward * 512;
+		vecLookAtTarget = EyePosition() + vForward * 300;
 	}
 
 	// orient eyes
 	m_viewtarget = vecLookAtTarget;
 
-	/*
 	// blinking
 	if (m_blinkTimer.IsElapsed())
 	{
 		m_blinktoggle = !m_blinktoggle;
 		m_blinkTimer.Start( RandomFloat( 1.5f, 4.0f ) );
 	}
-	*/
 
 	/*
 	// Figure out where we want to look in world space.
@@ -6696,6 +6747,7 @@ void C_TFPlayer::AvoidPlayers( CUserCmd *pCmd )
 }
 
 
+extern ConVar tf_demoman_charge_steering_camera_lock;
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -6805,6 +6857,22 @@ bool C_TFPlayer::CreateMove( float flInputSampleTime, CUserCmd *pCmd )
 	}
 
 	BaseClass::CreateMove( flInputSampleTime, pCmd );
+
+	if ( m_Shared.InCond( TF_COND_SHIELD_CHARGE ) && m_Shared.CalculateChargeCap() < 50.0f )
+	{
+		float flLock = tf_demoman_charge_steering_camera_lock.GetFloat();
+		if ( flLock > 0.0f )
+		{
+			float flMaxCameraAngle = RemapValClamped( flLock, 0.0f, 1.0f, 180.0f, 0.0f );
+			
+			float flCameraDelta = AngleDiff( pCmd->viewangles[YAW], m_Shared.m_flChargeYaw );
+			if ( abs( flCameraDelta ) > flMaxCameraAngle )
+			{
+				pCmd->viewangles[YAW] = AngleNormalize( m_Shared.m_flChargeYaw + ( flCameraDelta > 0 ? flMaxCameraAngle : -flMaxCameraAngle ) );
+				engine->SetViewAngles( pCmd->viewangles );
+			}
+		}
+	}
 
 	// Don't avoid players if in the middle of a high five. This prevents high-fivers from becoming separated.
 	if ( !bInTaunt || ( !m_bIsReadyToHighFive && !CTFPlayerSharedUtils::ConceptIsPartnerTaunt( m_Shared.m_iTauntConcept ) ) )
@@ -7858,13 +7926,23 @@ void C_TFPlayer::DropWearable( C_TFWearable *pItem, const breakablepropparams_t 
 	// Get the position from the rootbone of the wearable entity itself
 	Vector position;
 	matrix3x4_t rootBone;
-	if ( !pItem->IsDynamicModelLoading() && pItem->GetRootBone( rootBone ) )
+	if ( IsDormant() )
+	{
+		position = params.origin;
+	}
+	else if ( !pItem->IsDynamicModelLoading() && pItem->GetRootBone( rootBone ) )
 	{
 		MatrixPosition( rootBone, position );
 	}
 	else
 	{
 		position = pItem->GetAbsOrigin();
+	}
+
+	// If the computed position is unreasonably far from the server-sent origin, fall back to the server-sent origin.
+	if ( ( position - params.origin ).LengthSqr() > 256.f * 256.f )
+	{
+		position = params.origin;
 	}
 
 	// Don't spawn wearables out of bounds
@@ -8482,22 +8560,34 @@ void C_TFPlayer::CreateSaveMeEffect( MedicCallerType nType /*= CALLER_TYPE_NORMA
 		return;
 
 	C_TFPlayer *pLocalPlayer = C_TFPlayer::GetLocalTFPlayer();
+	if ( !pLocalPlayer )
+		return;
 
+	int iCurHealth;
 	// If I'm disguised as the enemy, play to all players
 	if ( m_Shared.InCond( TF_COND_DISGUISED ) && m_Shared.GetDisguiseTeam() != GetTeamNumber() && !m_Shared.IsStealthed() )
 	{
-		// play to all players
+		// share my actual health or disguise health based on who's asking..
+		if ( pLocalPlayer->GetTeamNumber() == GetTeamNumber() )
+		{
+			iCurHealth = GetHealth();
+		}
+		else
+		{
+			iCurHealth = m_Shared.GetDisguiseHealth();
+		}
 	}
 	else
 	{
 		// only play to teammates
 		if ( pLocalPlayer && pLocalPlayer->GetTeamNumber() != GetTeamNumber() )
 			return;
+		iCurHealth = GetHealth();
 	}
 
 	StopSaveMeEffect();
 
-	float flHealth = float( GetHealth() ) / float( GetMaxHealth() );
+	float flHealth = static_cast<float>( iCurHealth ) / static_cast<float>( GetMaxHealth() );
 	Vector vHealth;
 	vHealth.x = flHealth;
 	vHealth.y = flHealth;
@@ -8568,23 +8658,51 @@ void C_TFPlayer::StopSaveMeEffect( bool bForceRemoveInstantly /*= false*/ )
 			if ( pLocalPlayer->IsPlayerClass( TF_CLASS_MEDIC ) )
 			{
 				const bool bAutoCaller = m_nMedicCallerType == CALLER_TYPE_AUTO;
-				int iHealth = float( GetHealth() ) / float( GetMaxHealth() ) * 100.0f;
-				int iHealthThreshold = hud_medicautocallersthreshold.GetInt();
-				// we're below the auto caller threshold!
-				if ( iHealth <= iHealthThreshold )
+				int iCurHealth;
+				bool bShouldPlay = true;
+				// If I'm disguised as the enemy, play to all players
+				if ( m_Shared.InCond( TF_COND_DISGUISED ) && m_Shared.GetDisguiseTeam() != GetTeamNumber() && !m_Shared.IsStealthed() )
 				{
-					if ( bAutoCaller )
+					// share my actual health or disguise health based on who's asking..
+					if ( pLocalPlayer->GetTeamNumber() == GetTeamNumber() )
 					{
-						// todo(mcoms): should we just refresh the effect in this case?
-						// if we're already auto caller, just let it continue
-						m_flSaveMeExpireTime = gpGlobals->curtime + 5.0f;
+						iCurHealth = GetHealth();
 					}
 					else
 					{
-						// not auto caller, but we're hurt. this will happen if a non auto caller interrupts while we're hurt.
-						CreateSaveMeEffect( CALLER_TYPE_AUTO );
+						iCurHealth = m_Shared.GetDisguiseHealth();
 					}
-					return;
+				}
+				else
+				{
+					// only play to teammates
+					if ( pLocalPlayer && pLocalPlayer->GetTeamNumber() != GetTeamNumber() )
+					{
+						bShouldPlay = false;
+					}
+					iCurHealth = GetHealth();
+				}
+
+				if ( bShouldPlay )
+				{
+					float flHealth = static_cast<float>( iCurHealth ) / static_cast<float>( GetMaxHealth() );
+					float flHealthThreshold = static_cast<float>( hud_medicautocallersthreshold.GetInt() ) / 100.0f;
+					// we're below the auto caller threshold!
+					if ( flHealth > 0.0f && flHealth <= flHealthThreshold )
+					{
+						if ( bAutoCaller )
+						{
+							// todo(mcoms): should we just refresh the effect in this case?
+							// if we're already auto caller, just let it continue
+							m_flSaveMeExpireTime = gpGlobals->curtime + 5.0f;
+						}
+						else
+						{
+							// not auto caller, but we're hurt. this will happen if a non auto caller interrupts while we're hurt.
+							CreateSaveMeEffect( CALLER_TYPE_AUTO );
+						}
+						return;
+					}
 				}
 			}
 		}
@@ -10354,6 +10472,13 @@ void C_TFPlayer::ForceTempForceDraw( bool bThirdPerson )
 
 void C_TFPlayer::FlushAllPlayerVisibilityState()
 {
+	// TODO(mcoms): is this the best way to do this?
+	static CUtlVector<C_TFPlayer*> s_FlushingPlayers;
+	if ( s_FlushingPlayers.Find( this ) != s_FlushingPlayers.InvalidIndex() )
+		return;
+
+	s_FlushingPlayers.AddToTail( this );
+
 	// We've switch from first to third, or vice versa.
 	UpdateVisibility();
 
@@ -10378,6 +10503,13 @@ void C_TFPlayer::FlushAllPlayerVisibilityState()
 		}
 	}
 
+	// Update our viewmodel whenever we switch view modes
+	C_TFPlayer *pTFObserverTarget = ToTFPlayer( GetObserverTarget() );
+	if ( pTFObserverTarget && pTFObserverTarget != this )
+	{
+		pTFObserverTarget->FlushAllPlayerVisibilityState();
+	}
+
 	// Update our weapon's visibility when we switch
 	C_TFWeaponBase *pWeapon = GetActiveTFWeapon();
 	if ( pWeapon )
@@ -10390,6 +10522,8 @@ void C_TFPlayer::FlushAllPlayerVisibilityState()
 	// Update visibility of any worn items.
 	UpdateWearables();
 	SetBodygroupsDirty();
+
+	s_FlushingPlayers.FindAndRemove( this );
 }
 
 //-----------------------------------------------------------------------------
@@ -11978,10 +12112,18 @@ void C_TFPlayer::GetGlowEffectColor( float *r, float *g, float *b, float *a )
 
 	bool bShowHealthGlow = false;
 	bool bMedic = pLocalPlayer && pLocalPlayer->IsPlayerClass( TF_CLASS_MEDIC );
-	if ( TFGameRules() && ( TFGameRules()->GetGameType() == TF_GAMETYPE_CTF ) && HasTheFlag() )
+	if ( TFGameRules() && HasTheFlag() )
 	{
-		// In CTF, show health for allied flag carrier
-		bShowHealthGlow = ( GetLocalPlayerTeam() >= FIRST_GAME_TEAM ) ? nTeam == GetLocalPlayerTeam() : true;
+		if ( TFGameRules()->IsBetaActive() )
+		{
+			// In beta, show health for all flag carriers (allied and enemy)
+			bShowHealthGlow = true;
+		}
+		else if ( TFGameRules()->GetGameType() == TF_GAMETYPE_CTF )
+		{
+			// In CTF, show health for allied flag carrier
+			bShowHealthGlow = ( GetLocalPlayerTeam() >= FIRST_GAME_TEAM ) ? nTeam == GetLocalPlayerTeam() : true;
+		}
 	}
 	else if ( m_pSaveMeEffect && bMedic )
 	{
@@ -11996,7 +12138,25 @@ void C_TFPlayer::GetGlowEffectColor( float *r, float *g, float *b, float *a )
 
 	if ( bShowHealthGlow )
 	{
-		const float flHealth = (float)GetHealth() / (float)GetMaxHealth();
+		int iCurHealth;
+		// If I'm disguised as the enemy,
+		if ( m_Shared.InCond( TF_COND_DISGUISED ) && m_Shared.GetDisguiseTeam() != GetTeamNumber() && !m_Shared.IsStealthed() )
+		{
+			// share my actual health or disguise health based on who's asking..
+			if ( pLocalPlayer->GetTeamNumber() == GetTeamNumber() )
+			{
+				iCurHealth = GetHealth();
+			}
+			else
+			{
+				iCurHealth = m_Shared.GetDisguiseHealth();
+			}
+		}
+		else
+		{
+			iCurHealth = GetHealth();
+		}
+		float flHealth = static_cast<float>( iCurHealth ) / static_cast<float>( GetMaxHealth() );
 
 		Color healthOverheal(191, 231, 182);
 		Color healthGood(84, 191, 58);

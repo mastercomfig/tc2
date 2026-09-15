@@ -233,6 +233,7 @@ CCaptureFlag::CCaptureFlag()
 	m_pGlowEffect = NULL;
 	m_hOldOwner = NULL;
 	m_bOldGlowEnabled = true;
+	m_nOldTeamNumber = TEAM_UNASSIGNED;
 #else
 	m_hReturnIcon = NULL;
 	m_nReturnTime = 60;
@@ -451,7 +452,7 @@ void CCaptureFlag::OnPreDataChanged( DataUpdateType_t updateType )
 //-----------------------------------------------------------------------------
 void CCaptureFlag::OnDataChanged( DataUpdateType_t updateType )
 {
-	bool bUpdateGlow = false;
+	bool bUpdateGlow = ( updateType == DATA_UPDATE_CREATED );
 
 	if ( m_nOldTeamNumber != GetTeamNumber() )
 	{
@@ -511,7 +512,7 @@ void CCaptureFlag::UpdateGlowEffect( void )
 {
 	if ( !m_pGlowEffect )
 	{
-		m_pGlowEffect = new CGlowObject( this, Vector( 0.76f, 0.76f, 0.76f ), 1.0, true );
+		m_pGlowEffect = new CGlowObject( this, Vector( 0.76f, 0.76f, 0.76f ), 1.0, true, true );
 	}
 
 	if ( m_pGlowEffect )
@@ -573,16 +574,6 @@ bool CCaptureFlag::ShouldHideGlowEffect( void )
 			// In non-CTF control the flag changes to the team that's carrying it
 			bIsHiddenTeam = ( pLocalPlayer->GetTeamNumber() != TEAM_SPECTATOR && pLocalPlayer->GetTeamNumber() != GetTeamNumber() );
 		}
-
-		// UNDONE(mcoms): why is this here? if WE'RE invisible, we can't see people carrying the flag?
-#if 0
-		if ( pLocalPlayer->m_Shared.IsFullyInvisible() )
-		{
-			C_TFPlayer *pOwner = ToTFPlayer( m_hPrevOwner );
-			if ( pOwner && pOwner != pLocalPlayer )
-				return true;
-		}
-#endif
 	}
 
 	bool bHide = IsStolen() && bIsHiddenTeam;
@@ -710,6 +701,10 @@ void CCaptureFlag::UpdateOnRemove( void )
 //-----------------------------------------------------------------------------
 void CCaptureFlag::PlaySound( IRecipientFilter& filter, const char *pszString, int iTeam /*= TEAM_ANY */ )
 {
+	// don't play capture flag sounds during match summary (e.g, when flag returns on its own)
+	if ( TFGameRules()->ShowMatchSummary() )
+		return;
+	
 	// Note:  iTeam parameter is only used for rate-limiting flag sounds based on team, and does not affect
 	// who the sound is targetted at; the filter parameter is the only thing that will affect who hears this.
 
@@ -2611,20 +2606,6 @@ void CCaptureFlag::Simulate( void )
 	BaseClass::Simulate();
 
 	ManageTrailEffects();
-
-	C_TFPlayer *pLocalPlayer = C_TFPlayer::GetLocalTFPlayer();
-	if ( m_hPrevOwner && m_hPrevOwner->IsPlayer() && pLocalPlayer && pLocalPlayer->m_Shared.IsFullyInvisible() && !IsEffectActive( EF_NODRAW ) )
-	{
-		C_TFPlayer *pTFOwner = ToTFPlayer( m_hPrevOwner );
-		if ( pTFOwner && pTFOwner != pLocalPlayer )
-		{
-			AddEffects( EF_NODRAW );
-		}
-	}
-	else if ( IsEffectActive( EF_NODRAW ) && ( IsStolen() || IsDropped() ) )
-	{
-		RemoveEffects( EF_NODRAW );
-	}
 }
 
 void CCaptureFlag::ManageTrailEffects( void )

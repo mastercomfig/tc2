@@ -42,6 +42,7 @@ public:
 	virtual void			InitGrenade( const Vector &velocity, const AngularImpulse &angVelocity, CBaseCombatCharacter *pOwner, const int iDamage, const float flRadius );
 
 	virtual int				GetBaseProjectileType() const { return TF_BASE_PROJECTILE_GRENADE; }
+	void        			SetMiniCrit( bool bMiniCrit ) { m_bMiniCrit = bMiniCrit; }
 #endif
 
 	// Unique identifier.
@@ -105,10 +106,8 @@ public:
 	bool					ShouldNotDetonate( void );
 	virtual void 			Destroy( bool bBlinkOut = true, bool bBreak = false ) OVERRIDE;
 
-	void					SetTimer( float time ){ m_flDetonateTime = time; }
 	float					GetDetonateTime( void ){ return m_flDetonateTime; }
-
-	void					SetDetonateTimerLength( float timer );
+	void					SetDetonateTimerLength( float timer, bool bForce = false );
 
 	void					VPhysicsUpdate( IPhysicsObject *pPhysics );
 
@@ -141,6 +140,7 @@ private:
 	bool					m_bInSolid;
 
 	CNetworkVar( bool,		m_bCritical );
+	bool					m_bMiniCrit;
 
 	float					m_flDestroyableTime;
 	bool					m_bIsMerasmusGrenade;

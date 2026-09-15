@@ -541,6 +541,7 @@ public:
 	void	EndCharge( void );
 	float	CalculateChargeCap( void ) const;
 	void	SetDemomanChargeMeter( float val )  { m_flChargeMeter = Clamp( val, 0.0f, 100.0f); }
+	CNetworkVar( float, m_flChargeYaw ); // Independent movement yaw for charge turning
 	void	CalcChargeCrit( bool bForceCrit=false );
 	bool	HasDemoShieldEquipped() const;
 #ifdef CLIENT_DLL
@@ -654,6 +655,9 @@ public:
 	void SetParachuteEquipped( bool bVal ) { m_bParachuteEquipped = bVal; }
 	bool IsParachuteEquipped() const	{ return m_bParachuteEquipped; }
 
+	float GetParachuteNextDeployTime() const { return m_flParachuteNextDeployTime; }
+	void SetParachuteNextDeployTime( float flTime ) { m_flParachuteNextDeployTime = flTime; }
+
 	void SetNextMeleeCrit( int iVal )	{ m_iNextMeleeCrit = iVal; }
 	int	GetNextMeleeCrit( void ) const	{ return m_iNextMeleeCrit; }
 
@@ -755,6 +759,11 @@ public:
 public:
 	bool m_bLoadoutSlotCacheDirty;
 	CBaseHandle m_hItemForLoadoutSlot[CLASS_LOADOUT_POSITION_COUNT];
+#ifdef CLIENT_DLL
+	int m_iCachedClass;
+	CBaseHandle m_hCachedWeapons[MAX_WEAPONS];
+	CUtlVector<CBaseHandle> m_hCachedWearables;
+#endif
 
 private:
 	CNetworkVarEmbedded( localplayerscoring_t,	m_ScoreData );
@@ -1190,6 +1199,7 @@ private:
 	CNetworkVar( bool, m_bShieldEquipped );
 
 	CNetworkVar( bool, m_bParachuteEquipped );
+	CNetworkVar( float, m_flParachuteNextDeployTime );
 
 	CNetworkVar( int, m_iDecapitations );
 	int m_iOldDecapitations;

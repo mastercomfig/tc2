@@ -313,6 +313,7 @@ void CWeaponMedigun::WeaponReset( void )
 	RecalcEffectOnTarget( ToTFPlayer( GetOwnerEntity() ), true );
 	m_nHealTargetClass = 0;
 	m_nChargesReleased = 0;
+	m_flQuickFixAccumulatedCharge = 0.0f;
 #endif
 
 #if defined( CLIENT_DLL )
@@ -439,6 +440,17 @@ bool CWeaponMedigun::Holster( CBaseCombatWeapon *pSwitchingTo )
 	RemoveHealingTarget( true );
 	m_bAttacking = false;
 	m_bHolstered = true;
+
+	if ( m_bChargeRelease && GetMedigunType() == MEDIGUN_QUICKFIX && TFGameRules() && TFGameRules()->IsBetaActive() )
+	{
+		m_bChargeRelease = false;
+		m_flReleaseStartedAt = 0;
+		m_DetachedTargets.Purge();
+#ifdef GAME_DLL
+		CTFPlayer *pOwner = ToTFPlayer( GetOwnerEntity() );
+		if ( pOwner ) pOwner->ClearPunchVictims();
+#endif
+	}
 
 #ifdef GAME_DLL
 	RecalcEffectOnTarget( ToTFPlayer( GetOwnerEntity() ), true );
@@ -1545,6 +1557,19 @@ void CWeaponMedigun::SubtractChargeAndUpdateDeployState( float flSubtractAmount,
 		}
 	}
 
+#ifdef GAME_DLL
+	if ( TFGameRules() && TFGameRules()->IsBetaActive() && GetMedigunType() == MEDIGUN_QUICKFIX && m_bChargeRelease )
+	{
+		m_flQuickFixAccumulatedCharge += ( m_flChargeLevel - flNewCharge );
+		if ( m_flQuickFixAccumulatedCharge >= 1.0f )
+		{
+			m_flQuickFixAccumulatedCharge -= 1.0f;
+			CTF_GameStats.Event_PlayerInvulnerable( pOwner );
+			EconEntity_OnOwnerKillEaterEvent( this, pOwner, ToTFPlayer( m_hHealingTarget ), kKillEaterEvent_UberActivated );
+		}
+	}
+#endif
+
 	m_flChargeLevel = flNewCharge;
 
 	if ( !m_flChargeLevel )
@@ -1640,6 +1665,19 @@ void CWeaponMedigun::ItemPostFrame( void )
 	else
 	{
 		m_bAttack2Down = false;
+
+		if ( m_bChargeRelease && GetMedigunType() == MEDIGUN_QUICKFIX && TFGameRules() && TFGameRules()->IsBetaActive() )
+		{
+			m_bChargeRelease = false;
+			m_flReleaseStartedAt = 0;
+			m_DetachedTargets.Purge();
+
+#ifdef GAME_DLL
+			pOwner->ClearPunchVictims();
+			RecalcEffectOnTarget( pOwner );
+			StopHealingOwner();
+#endif
+		}
 	}
 
 	if( (pOwner->m_nButtons & IN_ATTACK3) && !m_bAttack3Down )
@@ -1874,9 +1912,17 @@ void CWeaponMedigun::SecondaryAttack( void )
 
 	// If using standard-uber-model-medigun, ensure they have a full charge and are not already in charge release mode
 	bool bDenyUse = GetMedigunType() != MEDIGUN_RESIST && (m_flChargeLevel < 1.0);
-	// If using the resist-medigun, they can shoot sooner
-	float flChunkSize = GetMinChargeAmount();
-	bDenyUse |= GetMedigunType() == MEDIGUN_RESIST && m_flChargeLevel < flChunkSize;
+	
+	if ( TFGameRules() && TFGameRules()->IsBetaActive() && GetMedigunType() == MEDIGUN_QUICKFIX )
+	{
+		bDenyUse = ( m_flChargeLevel <= 0.05f );
+	}
+	else
+	{
+		// If using the resist-medigun, they can shoot sooner
+		float flChunkSize = GetMinChargeAmount();
+		bDenyUse |= GetMedigunType() == MEDIGUN_RESIST && m_flChargeLevel < flChunkSize;
+	}
 
 	if ( bDenyUse || m_bChargeRelease )
 	{
@@ -1922,6 +1968,15 @@ void CWeaponMedigun::StartRelease( CTFPlayer *pTFPlayerPatient )
 	m_bChargeRelease = true;
 	m_flReleaseStartedAt = gpGlobals->curtime;
 
+	if ( TFGameRules() && TFGameRules()->IsBetaActive() && GetMedigunType() == MEDIGUN_QUICKFIX )
+	{
+		float flDeduct = Min( 0.05f, m_flChargeLevel.Get() );
+		m_flChargeLevel = Max( 0.0f, m_flChargeLevel - flDeduct );
+#ifdef GAME_DLL
+		m_flQuickFixAccumulatedCharge += flDeduct;
+#endif
+	}
+
 #ifdef GAME_DLL
 	float flChunkSize = GetMinChargeAmount();
 	if( GetMedigunType() == MEDIGUN_RESIST )
@@ -1936,6 +1991,15 @@ void CWeaponMedigun::StartRelease( CTFPlayer *pTFPlayerPatient )
 		CPVSFilter filter( pOwner->WorldSpaceCenter() );
 		pOwner->EmitSound( filter, pOwner->entindex(), CFmtStr( "WeaponMedigun_Vaccinator.Charged_tier_0%d", nCurrentChunk ) );
 		pOwner->EmitSound( filter, pOwner->entindex(), g_MedigunEffects[MEDIGUN_CHARGE_BULLET_RESIST].pszChargeOnSound );	
+	}
+	else if ( TFGameRules() && TFGameRules()->IsBetaActive() && GetMedigunType() == MEDIGUN_QUICKFIX )
+	{
+		if ( m_flQuickFixAccumulatedCharge >= 1.0f )
+		{
+			m_flQuickFixAccumulatedCharge -= 1.0f;
+			CTF_GameStats.Event_PlayerInvulnerable( pOwner );
+			EconEntity_OnOwnerKillEaterEvent( this, pOwner, ToTFPlayer( m_hHealingTarget ), kKillEaterEvent_UberActivated );
+		}
 	}
 	else
 	{
@@ -2601,6 +2665,10 @@ void CWeaponMedigun::UpdateMedicAutoCallers( void )
 		}
 
 		C_TFPlayer *pLocalPlayer = C_TFPlayer::GetLocalTFPlayer();
+		if ( !pLocalPlayer )
+			return;
+
+		const int iLocalTeam = pLocalPlayer->GetTeamNumber();
 
 		for( int playerIndex = 1; playerIndex <= MAX_PLAYERS; playerIndex++ )
 		{
@@ -2611,19 +2679,37 @@ void CWeaponMedigun::UpdateMedicAutoCallers( void )
 				if ( pPlayer == pLocalPlayer )
 					continue;
 
-				if ( ( pPlayer->GetTeamNumber() == GetLocalPlayerTeam() ) ||
-					 ( pPlayer->GetPlayerClass() && ( pPlayer->GetPlayerClass()->GetClassIndex() == TF_CLASS_SPY ) && pPlayer->m_Shared.InCond( TF_COND_DISGUISED ) && ( pPlayer->m_Shared.GetDisguiseTeam() == GetLocalPlayerTeam() ) ) )
+				if ( ( pPlayer->GetTeamNumber() == iLocalTeam ) ||
+				     ( pPlayer->GetPlayerClass() && ( pPlayer->GetPlayerClass()->GetClassIndex() == TF_CLASS_SPY ) && pPlayer->m_Shared.InCond( TF_COND_DISGUISED ) && ( pPlayer->m_Shared.GetDisguiseTeam() == iLocalTeam ) ) )
 				{
 					if ( pPlayer->IsAlive() )
 					{
-						int iHealth = float( pPlayer->GetHealth() ) / float( pPlayer->GetMaxHealth() ) * 100.0f;
-						int iHealthThreshold = hud_medicautocallersthreshold.GetInt();
+						int iCurHealth;
+						// If I'm disguised as the enemy,
+						if ( pPlayer->m_Shared.InCond( TF_COND_DISGUISED ) && pPlayer->m_Shared.GetDisguiseTeam() != pPlayer->GetTeamNumber() && !pPlayer->m_Shared.IsStealthed() )
+						{
+							// share my actual health or disguise health based on who's asking..
+							if ( iLocalTeam == pPlayer->GetTeamNumber() )
+							{
+								iCurHealth = pPlayer->GetHealth();
+							}
+							else
+							{
+								iCurHealth = pPlayer->m_Shared.GetDisguiseHealth();
+							}
+						}
+						else
+						{
+							iCurHealth = pPlayer->GetHealth();
+						}
+						float flHealth = static_cast<float>( iCurHealth ) / static_cast<float>( pPlayer->GetMaxHealth() );
+						float flHealthThreshold = static_cast<float>( hud_medicautocallersthreshold.GetInt() ) / 100.0f;
 
 						// If it's a healthy teammate....
 						// or dead (IsAlive can be true for a tick or so)...
-						if ( iHealth <= 0 || iHealth > iHealthThreshold )
+						if ( flHealth <= 0 || flHealth > flHealthThreshold )
 						{
-							if ( iHealth <= 0 )
+							if ( flHealth <= 0 )
 							{
 								// in the process of dying, so just clear it out, we can't help them anymore.
 								pPlayer->StopSaveMeEffect( true );
@@ -2641,10 +2727,9 @@ void CWeaponMedigun::UpdateMedicAutoCallers( void )
 								continue;
 							}
 						}
-
-						// If it's a hurt teammate (not dead)....
-						if ( iHealth <= iHealthThreshold )
+						else
 						{
+							// If it's a hurt teammate (not dead)....
 							// Make sure we're not already tracking this
 							if ( m_iAutoCallers.Find( playerIndex ) != m_iAutoCallers.InvalidIndex() )
 								continue;

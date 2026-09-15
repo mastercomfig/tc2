@@ -38,6 +38,8 @@
 #include "iserver.h"
 #include "hltvdirector.h"
 #include "team.h"
+#include "util_shared.h"
+#include "workshop/maps_workshop.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -54,7 +56,7 @@ static const char* GetWebBaseUrl()
 		return "https://beta.teamfortress.com/";
 	case k_EUniversePublic:
 	default:
-		return "https://www.teamfortress.com/";
+		return "https://api.teamcomtress.com/";
 	}
 }
 
@@ -75,7 +77,7 @@ const int k_InvalidState_Timeout_Without_Match = 5;
                    incrementally cleaning things up, but be careful.
 
    UpdateConnectedPlayersAndServerInfo()
-     This is the heug god function that sync's our state with the GC's state via the Lobby shared object:
+     This is the huge god function that sync's our state with the GC's state via the Lobby shared object:
      - Our actual connected players
 
      - m_pMatchInfo (via GetMatch()) - this represents our match in progress, and should generally mirror the GC, but
@@ -2049,6 +2051,12 @@ bool CTFGCServerSystem::CanKickPlayer( CTFPlayer *pVoterPlayer, CTFPlayer *pTarg
 {
 	Assert( pVoterPlayer->GetTeamVoteController() == pTargetPlayer->GetTeamVoteController() );
 
+	if ( pVoterPlayer->GetTeamNumber() >= FIRST_GAME_TEAM && pTargetPlayer->GetTeamNumber() == TEAM_UNASSIGNED )
+	{
+		// skip team vote controller check if kicking unassigned -- we already check for matching teams for this case in CKickIssue::RequestCallVote
+		return true;
+	}
+
 	if ( pVoterPlayer->GetTeamVoteController() != pTargetPlayer->GetTeamVoteController() )
 	{
 		MMLog( "[TF Vote GC] Disallowing player to kick target due to having differing team vote controllers.\n" );
@@ -2860,7 +2868,8 @@ void CTFGCServerSystem::UpdateServerDataAndRefresh()
 
 void CTFGCServerSystem::UpdateServerData( bool bShutdown )
 {
-	const uint64 iSteamId = SteamGameServer() ? SteamGameServer()->GetSteamID().ConvertToUint64() : 0;
+	CSteamID const* pSteamID = engine->GetGameServerSteamID();
+	const uint64 iSteamId = pSteamID ? pSteamID->ConvertToUint64() : 0;
 	const bool bNotReady = m_iServerIP == 0 || m_iServerPort == 0 || iSteamId <= 1;
 	MsgGameServerUpdate( "[GameServerUpdate] UpdateServerData: ready conds: %d %d %lld\n", m_iServerIP, m_iServerPort, iSteamId );
 	if ( bNotReady && !bShutdown )
@@ -2893,7 +2902,9 @@ void CTFGCServerSystem::UpdateServerData( bool bShutdown )
 	msg.Body().set_server_steamid( iSteamId );
 	msg.Body().set_secure( SteamGameServer() ? SteamGameServer()->BSecure() : false );
 	msg.Body().set_dedicated( engine->IsDedicatedServer() );
-	msg.Body().set_map( bShutdown ? "" : gpGlobals->mapname.ToCStr() );
+	char szMapName[256];
+	msg.Body().set_map( bShutdown ? "" : GetCleanMapName( gpGlobals->mapname.ToCStr(), szMapName ) );
+
 	msg.Body().set_app_id( engine->GetAppID() );
 	msg.Body().set_gamedir( "tc2" );
 	static ConVarRef sv_region( "sv_region" );
@@ -3139,7 +3150,7 @@ void CTFGCServerSystem::UpdateConnectedPlayersAndServerInfo( CMsgGameServerMatch
 			if ( pPlayerSteamID == NULL || !pPlayerSteamID->IsValid() )
 			{
 				// This can occur in lan-mode
-				Warning( "Player with no steam ID, counting as ad-hoc\n" );
+				//Warning( "Player with no steam ID, counting as ad-hoc\n" );
 			}
 
 			bActive = true;
@@ -4340,7 +4351,7 @@ ConVar tf_mm_trusted( "tf_mm_trusted", "0", FCVAR_NOTIFY | FCVAR_HIDDEN,
 void CTFGCServerSystem::WebapiEquipmentState_t::Backoff()
 {
 	if ( m_nBackoffSec == 0 )
-		m_nBackoffSec = 20;
+		m_nBackoffSec = GetUniverse() == k_EUniversePublic ? 1 : 20;
 	else
 		m_nBackoffSec = ( m_nBackoffSec * 12 + 9 ) / 10; // exponential backoff @ 1.2x factor, round up
 

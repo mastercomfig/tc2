@@ -289,6 +289,16 @@ bool CTFDroppedWeapon::OnInternalDrawModel( ClientModelRenderInfo_t *pInfo )
 	if ( !BaseClass::OnInternalDrawModel( pInfo ) )
 		return false;
 
+	// This flag says we should turn off the material overrides for attachments. 
+	IMaterial* pMaterialOverride = NULL;
+	OverrideType_t nMaterialOverrideType = OVERRIDE_NORMAL;
+
+	if ((pInfo->flags & STUDIO_NO_OVERRIDE_FOR_ATTACH) != 0)
+	{
+		modelrender->GetMaterialOverride(&pMaterialOverride, &nMaterialOverrideType);
+		modelrender->ForcedMaterialOverride(NULL, nMaterialOverrideType);
+	}
+
 	// Draw Attached Models
 	// Draw our attached models as well
 	for ( int i = 0; i < m_vecAttachedModels.Size(); i++ )
@@ -315,6 +325,9 @@ bool CTFDroppedWeapon::OnInternalDrawModel( ClientModelRenderInfo_t *pInfo )
 			DoInternalDrawModel( &infoAttached, ( bMarkAsDrawn && ( infoAttached.flags & STUDIO_RENDER ) ) ? &state : NULL, pBoneToWorld );
 		}
 	}
+
+	if (pMaterialOverride != NULL)
+		modelrender->ForcedMaterialOverride(pMaterialOverride, nMaterialOverrideType);
 
 	return true;
 }
@@ -414,8 +427,10 @@ void CTFDroppedWeapon::ClientThink()
 		return;
 
 	C_TFPlayer *pTFPlayer = C_TFPlayer::GetLocalTFPlayer();
-	// TODO: optimize IsLineOfSightClear
-	bool bShouldGlowForLocalPlayer = pTFPlayer && pTFPlayer->IsAlive() && pTFPlayer->CanPickupDroppedWeapon( this ) && pTFPlayer->IsLineOfSightClear( this );
+	bool bShouldGlowForLocalPlayer = pTFPlayer && pTFPlayer->IsAlive() && pTFPlayer->CanPickupDroppedWeapon( this, false );
+
+	// UNDONE: we let players pick up a weapon they already have. it's useful for getting back clip, uber, etc. so let it highlight too.
+#if 0
 	if ( bShouldGlowForLocalPlayer )
 	{
 		// ignore the item that the player's equipped
@@ -432,6 +447,7 @@ void CTFDroppedWeapon::ClientThink()
 			}
 		}
 	}
+#endif
 
 	if ( m_bShouldGlowForLocalPlayer != bShouldGlowForLocalPlayer )
 	{
@@ -449,11 +465,11 @@ void CTFDroppedWeapon::UpdateGlowEffect( void )
 		DestroyGlowEffect();
 	}
 
-	// create a new effect if we have a cart
+	// create a new effect
 	if ( m_bShouldGlowForLocalPlayer )
 	{
 		Vector color = Vector( 0.745f, 0.773f, 0.157f );
-		m_pGlowEffect = new CGlowObject( this, color, 1.0, true, true );
+		m_pGlowEffect = new CGlowObject( this, color, 1.0, false, true );
 	}
 }
 

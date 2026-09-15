@@ -90,6 +90,10 @@ public:
 
 	virtual void Reset() OVERRIDE;
 
+	virtual void LevelShutdown( void ) OVERRIDE;
+
+	bool AreMatchDoorsVisible() const;
+
 	void SetPanelsVisible();
 
 private:
@@ -135,6 +139,8 @@ private:
 	vgui::HFont					m_hPlayerListFont;
 
 	int m_iUseMatchHUD;
+	int m_iMinmode;
+	int m_iWinLimit;
 
 	float m_flMatchSummaryShowTime;
 };

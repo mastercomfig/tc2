@@ -289,8 +289,9 @@ ConVar mp_autoteambalance( "mp_autoteambalance", "2", FCVAR_NOTIFY, "Automatical
 #else
 #define DEFAULT_STALEMATE "0"
 #endif
-ConVar mp_stalemate_enable( "mp_stalemate_enable", DEFAULT_STALEMATE, FCVAR_NOTIFY, "Enable/Disable stalemate mode." );
-ConVar mp_match_end_at_timelimit( "mp_match_end_at_timelimit", "0", FCVAR_NOTIFY, "Allow the match to end when mp_timelimit hits instead of waiting for the end of the current round." );
+ConVar mp_stalemate_enable( "mp_stalemate_enable", DEFAULT_STALEMATE, FCVAR_NOTIFY, "Enable/Disable stalemate mode. 0: Disabled 1: Legacy stalemate mode enabled 2: New stalemate mode enabled" );
+ConVar mp_match_end_at_timelimit( "mp_match_end_at_timelimit", "0", FCVAR_NOTIFY, "Allow the match to end when mp_timelimit hits instead of waiting for the end of the current round. -1: Force off for all maps, including Valve maps. 0: Valve maps only. 1: Force on for all maps. -2: Force off for all maps, but retain the visual timer." );
+ConVar mp_stalemate_early( "mp_stalemate_early", "0", FCVAR_NOTIFY, "If stalemates should happen when there are 5 minutes left on the map, to consolidate behavior with changelevel transition times at round end." );
 
 ConVar mp_holiday_nogifts( "mp_holiday_nogifts", "0", FCVAR_NOTIFY, "Set to 1 to prevent holiday gifts from spawning when players are killed." );
 
@@ -1297,14 +1298,18 @@ bool CTeamplayRoundBasedRules::CheckTimeLimit( bool bAllowEnd /*= true*/ )
 
 #ifdef TF_DLL
 			// if we're just checking for time limit, then it's not a win condition on its own for multi-series.
-			if ( !bAllowEnd && GetTimeLeft() <= 0 )
+#if 0
+			if ( GetTimeLeft() <= 0 )
+#else
+			if ( GetTimeLeft() <= 0 || bSwitchDueToTime )
+#endif
 			{
 				if ( TFGameRules() )
 				{
 					ETFMatchGroup eMatchGroup = TFGameRules()->GetCurrentMatchGroupWithEmulation();
 					if ( GetMatchGroupDescription( eMatchGroup ) && GetMatchGroupDescription( eMatchGroup )->BUsesMultiSeries() && !TFGameRules()->IsCommunityGameMode() )
 					{
-						return false;
+						return bAllowEnd;
 					}
 				}
 			}
@@ -1320,32 +1325,6 @@ bool CTeamplayRoundBasedRules::CheckTimeLimit( bool bAllowEnd /*= true*/ )
 
 		if ( GetTimeLeft() <= 0 || m_bChangelevelAfterStalemate || bSwitchDueToTime )
 		{
-			if ( mp_timelimit_added_winlimit.GetInt() > 0 )
-			{
-				int nHighestScore = 0;
-				for ( int i = LAST_SHARED_TEAM + 1; i < GetNumberOfTeams(); i++ )
-				{
-					CTeam *pTeam = GetGlobalTeam( i );
-					if ( pTeam && pTeam->GetScore() > nHighestScore )
-					{
-						nHighestScore = pTeam->GetScore();
-					}
-				}
-
-				int nAddedWinLimit = mp_timelimit_added_winlimit.GetInt();
-				mp_winlimit.SetValue( nHighestScore + nAddedWinLimit );
-
-				mp_timelimit.SetValue( 0 ); // Disable the time limit so it doesn't trigger again
-
-				char strMessage[128];
-				Q_snprintf( strMessage, sizeof( strMessage ), "Time limit reached! First team to %d wins the match!", mp_winlimit.GetInt() );
-
-				UTIL_ClientPrintAll( HUD_PRINTCENTER, strMessage );
-				UTIL_ClientPrintAll( HUD_PRINTTALK, strMessage );
-
-				return false;
-			}
-
 			if ( bAllowEnd )
 			{
 				IGameEvent *event = gameeventmanager->CreateEvent( "teamplay_game_over" );
@@ -2043,10 +2022,26 @@ void CTeamplayRoundBasedRules::State_Think_RND_RUNNING( void )
 	}
 #endif
 
-	// See if we're coming up to the server timelimit, in which case force a stalemate immediately.
-	if ( mp_timelimit.GetInt() > 0 && IsInPreMatch() == false && GetTimeLeft() <= 0 )
+	bool bIsTimeUp = GetTimeLeft() <= 0;
+	if ( !bIsTimeUp )
 	{
-		if ( mp_timelimit_added_winlimit.GetInt() > 0 )
+		if ( mp_stalemate_early.GetBool() )
+		{
+			bIsTimeUp = ( GetTimeLeft() <= 300 );
+		}
+	}
+
+	// See if we're coming up to the server timelimit, in which case force a stalemate immediately.
+	if ( m_bCanHandleStalemate && mp_timelimit.GetInt() > 0 && IsInPreMatch() == false && bIsTimeUp )
+	{
+		if ( mp_stalemate_enable.GetInt() == 2 )
+		{
+			// The new stalemate system philosophy:
+			// if we can resolve an outcome/lead immediately, do so and make the team win.
+			// if we can't, then bring about conditions that will allow us to arrive at an outcome as soon as possible.
+			m_bCanHandleStalemate = !HandleStalemateConditions();
+		}
+		else if ( mp_timelimit_added_winlimit.GetInt() > 0 )
 		{
 			int nHighestScore = 0;
 			for ( int i = LAST_SHARED_TEAM + 1; i < GetNumberOfTeams(); i++ )
@@ -2058,21 +2053,25 @@ void CTeamplayRoundBasedRules::State_Think_RND_RUNNING( void )
 				}
 			}
 
+			m_bCanHandleStalemate = false;
+
 			int nAddedWinLimit = mp_timelimit_added_winlimit.GetInt();
-			mp_winlimit.SetValue( nHighestScore + nAddedWinLimit );
+			int iNewWinLimit = nHighestScore + nAddedWinLimit;
+			if ( iNewWinLimit < mp_winlimit.GetInt() )
+			{
+				mp_winlimit.SetValue( nHighestScore + nAddedWinLimit );
 
-			mp_timelimit.SetValue( 0 ); // Disable the time limit so it doesn't trigger again
+				char strMessage[128];
+				Q_snprintf( strMessage, sizeof( strMessage ), "Time limit reached! First team to %d wins the match!", mp_winlimit.GetInt() );
 
-			char strMessage[128];
-			Q_snprintf( strMessage, sizeof( strMessage ), "Time limit reached! First team to %d wins the match!", mp_winlimit.GetInt() );
-
-			UTIL_ClientPrintAll( HUD_PRINTCENTER, strMessage );
-			UTIL_ClientPrintAll( HUD_PRINTTALK, strMessage );
+				UTIL_ClientPrintAll( HUD_PRINTCENTER, strMessage );
+				UTIL_ClientPrintAll( HUD_PRINTTALK, strMessage );
+			}
 		}
 		else
 		{
 			const int iUserSetting = mp_match_end_at_timelimit.GetInt();
-			if ( ( m_bAllowStalemateAtTimelimit || iUserSetting == 1 ) && iUserSetting != -1 )
+			if ( ( m_bAllowStalemateAtTimelimit || iUserSetting == 1 ) && iUserSetting > -1 )
 			{
 				int iDrawScoreCheck = -1;
 				int iWinningTeam = 0;
@@ -2172,7 +2171,7 @@ void CTeamplayRoundBasedRules::State_Enter_TEAM_WIN( void )
 				if ( pTeam->GetRole() == TEAM_ROLE_DEFENDERS )
 				{
 					TFGameRules()->AddSeriesPoint( TFGameRules()->GetGCTeamForGameTeam( GetWinningTeam() ) );
-					Msg( "[MULTI-SERIES DEBUG] Added series point to %d for winning (%d)\n", TFGameRules()->GetGCTeamForGameTeam( GetWinningTeam() ), m_iWinReason );
+					Msg( "[MULTI-SERIES DEBUG] Added series point to %d for winning (%d)\n", TFGameRules()->GetGCTeamForGameTeam( GetWinningTeam() ), m_iWinReason.Get() );
 				}
 			}
 
@@ -2269,7 +2268,8 @@ void CTeamplayRoundBasedRules::State_Think_TEAM_WIN( void )
 		if ( TFGameRules() )
 		{
 			ETFMatchGroup eMatchGroup = TFGameRules()->GetCurrentMatchGroupWithEmulation();
-			if ( GetMatchGroupDescription( eMatchGroup ) && GetMatchGroupDescription( eMatchGroup )->BUsesMultiSeries() && !TFGameRules()->IsCommunityGameMode() )
+			const IMatchGroupDescription *pMatchDesc = GetMatchGroupDescription( eMatchGroup );
+			if ( pMatchDesc && pMatchDesc->BUsesMultiSeries() && !TFGameRules()->IsCommunityGameMode() )
 			{
 				// In a multi-series match we override the traditional WinLimit/MaxRounds behavior.
 				// A round win will trigger this state. If the series is complete (Win/MaxRounds limit hit),
@@ -2288,7 +2288,7 @@ void CTeamplayRoundBasedRules::State_Think_TEAM_WIN( void )
 					if ( GetWinningTeam() != TEAM_UNASSIGNED && !TFGameRules()->MatchmakingShouldUseStopwatchMode() )
 					{
 						TFGameRules()->AddSeriesPoint( TFGameRules()->GetGCTeamForGameTeam( GetWinningTeam() ) );
-						Msg("[MULTI-SERIES DEBUG] Added series point to %d for winning (%d)\n", TFGameRules()->GetGCTeamForGameTeam( GetWinningTeam() ), m_iWinReason );
+						Msg( "[MULTI-SERIES DEBUG] Added series point to %d for winning (%d)\n", TFGameRules()->GetGCTeamForGameTeam( GetWinningTeam() ), m_iWinReason.Get() );
 					}
 					// Are we done with the entire match?
 					// The match is done if the time limit is reached, AND the series points are not tied.
@@ -2302,6 +2302,12 @@ void CTeamplayRoundBasedRules::State_Think_TEAM_WIN( void )
 					if ( !bTimeLimitReached || bIsTied )
 					{
 						SetForceMapReset( true ); // Ensure the map resets for the next series
+
+						if ( bTimeLimitReached && bIsTied )
+						{
+							// tiebreaker match point rules
+							pMatchDesc->InitGameRulesSettingsMatchPoint();
+						}
 						
 						// Setup intermission
 						TFGameRules()->SetMultiSeriesIntermission( true );
@@ -2451,14 +2457,15 @@ void CTeamplayRoundBasedRules::State_Think_TEAM_WIN( void )
 				const IMatchGroupDescription* pMatchDesc = GetMatchGroupDescription( TFGameRules()->GetCurrentMatchGroup() );
 
 				float flPostMatchPeriod = ( pMatchDesc || TFGameRules()->IsEmulatingMatch() ) ? GetPostMatchPeriod() : 10.0f;
-				if ( TFGameRules()->IsPlayingMultiSeriesIntermission() )
+				const bool bMultiSeriesIntermission = TFGameRules()->IsPlayingMultiSeriesIntermission();
+				if ( bMultiSeriesIntermission )
 				{
 					flPostMatchPeriod = 8.0f;
 				}
 
 				bool bWillLeaveMap = false;
 				static ConVarRef tf_match_emulation_restartmatch( "tf_match_emulation_restartmatch" );
-				if ( pMatchDesc || TFGameRules()->IsEmulatingMatch() && !tf_match_emulation_restartmatch.GetBool() )
+				if ( pMatchDesc || TFGameRules()->IsEmulatingMatch() && !tf_match_emulation_restartmatch.GetBool() && !bMultiSeriesIntermission )
 				{
 					bWillLeaveMap = true;
 				}
@@ -3311,6 +3318,33 @@ void CTeamplayRoundBasedRules::CreateTimeLimitTimer( void )
 	if ( !bAllowStalemate )
 		return;
 
+#ifdef TF_DLL
+	// still don't count down if it's not relevant
+	if ( mp_stalemate_enable.GetInt() == 2 )
+	{
+		if ( TFGameRules()->IsCommunityGameMode() )
+			return;
+		if ( TFGameRules()->IsAttackDefenseMode() )
+		{
+			CTeamControlPointMaster* pMaster = g_hControlPointMasters.Count() ? g_hControlPointMasters[0] : NULL;
+
+			if ( !m_bForceMapReset && pMaster && pMaster->PlayingMiniRounds() && pMaster->ShouldPlayAllControlPointRounds() )
+			{
+				// don't skip mini-rounds
+				return;
+			}
+		}
+		if ( TFGameRules()->GetGameType() == TF_GAMETYPE_ESCORT && HasMultipleTrains() )
+		{
+			CTeamControlPointMaster* pMaster = ( g_hControlPointMasters.Count() ) ? g_hControlPointMasters[0] : NULL;
+			if ( pMaster && pMaster->PlayingMiniRounds() && pMaster->GetNumRounds() > 1 )
+			{
+				return;
+			}
+		}
+	}
+#endif
+
 #ifndef CSTRIKE_DLL
 	if ( !m_hTimeLimitTimer )
 	{
@@ -3840,6 +3874,8 @@ void CTeamplayRoundBasedRules::ResetScores( void )
 void CTeamplayRoundBasedRules::ResetMapTime( void )
 {
 	m_flMapResetTime = gpGlobals->curtime;
+
+	m_bCanHandleStalemate = true;
 
 	// send an event with the time remaining until map change
 	IGameEvent *event = gameeventmanager->CreateEvent( "teamplay_map_time_remaining" );
